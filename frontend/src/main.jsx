@@ -25,10 +25,6 @@ const subtitles = {
   assistant: 'Сводки и приоритеты по данным сервиса',
 };
 
-function toApiPeriod(value) {
-  return value.replace('квартал', 'кв.');
-}
-
 function toCall(call) {
   return {
     id: String(call.id),
@@ -278,13 +274,14 @@ function App() {
     }
   };
 
-  const handleImport = async (meta, file) => {
-    const result = meta.kind === 'clients' ? await api.importClients(file)
-      : await api.importSnapshot(file, meta.date, toApiPeriod(meta.period));
-    setData((previous) => ({ ...previous, batches: [
-      { ...meta, accepted: result.created }, ...previous.batches,
-    ] }));
-    await refresh();
+  const handleImport = async (meta, file, preview = false) => {
+    const result = await api.importFile(meta.kind, file, {
+      preview, sheet: meta.sheet, date: meta.date, period: meta.period.replace('квартал', 'кв.'),
+    });
+    if (!preview && result.batch_id) {
+      setData((previous) => ({ ...previous, batches: [{ meta, result }, ...previous.batches] }));
+      void refresh();
+    }
     return result;
   };
 

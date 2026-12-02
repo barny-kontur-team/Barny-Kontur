@@ -1,0 +1,212 @@
+"""Plan and save validated import rows, independent of the Excel reader."""
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+import re
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from models import Client, DocumentSnapshot, ImportBatch
+from .validation import ImportRow, client_values, flag_duplicates, snapshot_values
+
+QUARTERS = ("I", "II", "III", "IV")
+CLIENT_LABELS = {
+    "inn": "ИНН",
+    "kpp": "КПП",
+    "organization_name": "Название организации",
+    "client_type": "Тип клиента",
+    "connection_date": "Дата подключения",
+    "is_do_not_work": "Не включать в работу",
+}
+
+
+@dataclass
+class PendingRow:
+    change: dict
+    record: Client | DocumentSnapshot
+    updates: dict = field(default_factory=dict)
+
+
+@dataclass
+class ImportPlan:
+    rows: list[ImportRow]
+    pending: list[PendingRow] = field(default_factory=list)
+    unchanged: int = 0
+    message: str | None = None
+    conflict: bool = False
+
+    def report(self, status: str) -> dict:
+        changes = [row.change for row in self.pending]
+        created = sum(change["action"] == "created" for change in changes)
+        errors = [row.error_detail() for row in self.rows if row.errors]
+        return {
+            "status": status,
+            "count": len(self.rows),
+            "created": created,
+            "updated": len(changes) - created,
+            "unchanged": self.unchanged,
+            "error_count": len(errors),
+            "errors": errors,
+            "changes": changes,
+            "message": self.message,
+        }
+
+
+def period_forms(period: str) -> tuple[str, str] | None:
+    """Match the two period spellings already supported by the snapshot API."""
+    value = period.strip()
+    iso = re.fullmatch(r"(\d{4})-Q([1-4])", value)
+    if iso:
+        year, quarter = iso.groups()
+        return value, f"{QUARTERS[int(quarter) - 1]} кв. {year}"
+    human = re.fullmatch(r"(I|II|III|IV) кв\. (\d{4})", value)
+    if human:
+        quarter, year = human.groups()
+        return f"{year}-Q{QUARTERS.index(quarter) + 1}", value
+    return None
+
+
+def plan_import(db: Session, rows: list[ImportRow], *, lock: bool,
+                period: str | None = None, snapshot_date: date | None = None) -> ImportPlan:
+    duplicate = flag_duplicates(rows)
+    plan = ImportPlan(rows)
+    codes = {row.code for row in rows if row.code}
+    query = select(Client).where(Client.kcr_code.in_(codes)).order_by(Client.id)
+    if lock:
+        query = query.with_for_update()
+    clients = {client.kcr_code: client for client in db.scalars(query)}
+
+    if period is None:
+        plan_clients(plan, clients)
+    else:
+        plan_snapshots(db, plan, clients, period, snapshot_date)
+
+    if duplicate:
+        plan.message = "В файле повторяется код КЦР. Исправьте дубли и загрузите файл повторно."
+        plan.conflict = False
+    if plan.message:
+        plan.pending.clear()
+        plan.unchanged = 0
+    elif not plan.pending and any(row.errors for row in rows):
+        plan.message = "В файле нет строк, которые можно сохранить."
+    return plan
+
+
+def plan_clients(plan: ImportPlan, clients: dict[str, Client]) -> None:
+    for row in plan.rows:
+        values = client_values(row)
+        if row.errors:
+            continue
+        client = clients.get(row.code)
+        updates = {key: value for key, value in values.items()
+                   if client is None or getattr(client, key) != value}
+        if client is not None and not updates:
+            plan.unchanged += 1
+            continue
+        change = {
+            "row": row.number,
+            "kcr_code": row.code,
+            "client": values["organization_name"],
+            "action": "created" if client is None else "updated",
+            "fields": [
+                {"field": CLIENT_LABELS[key], "before": getattr(client, key, None), "after": value}
+                for key, value in updates.items()
+            ],
+        }
+        if client is None:
+            plan.pending.append(PendingRow(change, Client(kcr_code=row.code, **values)))
+        else:
+            plan.pending.append(PendingRow(change, client, updates))
+
+
+def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
+                   period: str, snapshot_date: date) -> None:
+    periods = period_forms(period)
+    history = defaultdict(list)
+    snapshots = db.scalars(
+        select(DocumentSnapshot)
+        .where(DocumentSnapshot.client_id.in_([client.id for client in clients.values()]),
+               DocumentSnapshot.snapshot_date <= snapshot_date)
+        .order_by(DocumentSnapshot.snapshot_date, DocumentSnapshot.id)
+    )
+    for snapshot in snapshots:
+        history[snapshot.client_id].append(snapshot)
+
+    for row in plan.rows:
+        client = clients.get(row.code)
+        saved = history[client.id] if client else ()
+        previous = saved[-1] if saved else None
+        baseline = next((item for item in saved if item.reporting_period in periods
+                         and item.snapshot_date < snapshot_date), None)
+        repeated = any(item.reporting_period in periods and item.snapshot_date == snapshot_date
+                       for item in saved)
+        total, missing = snapshot_values(row, known=client is not None,
+                                        has_total=baseline is not None and baseline.total_documents is not None)
+        if repeated:
+            row.errors.append("Срез для этого клиента, периода и даты уже сохранён")
+            plan.conflict = True
+        if (total is None and baseline is not None and baseline.total_documents is not None
+                and missing is not None and missing > baseline.total_documents):
+            row.errors.append("Непереданных документов больше общего количества за период")
+        if row.errors:
+            continue
+
+        change = {
+            "row": row.number,
+            "kcr_code": row.code,
+            "client": client.organization_name,
+            "action": "created" if previous is None else "updated",
+            "previous_snapshot_date": previous.snapshot_date if previous else None,
+            "before_missing_documents": previous.missing_documents if previous else None,
+            "after_missing_documents": missing,
+        }
+        snapshot = DocumentSnapshot(
+            client_id=client.id, reporting_period=period, snapshot_date=snapshot_date,
+            total_documents=total, missing_documents=missing,
+        )
+        plan.pending.append(PendingRow(change, snapshot))
+
+    if plan.conflict:
+        plan.message = "Срез на эту дату уже сохранён. Проверьте период и дату."
+
+
+def save_import(db: Session, plan: ImportPlan, *, kind: str, filename: str,
+                recalculate, present_snapshot) -> dict:
+    if not plan.pending:
+        return plan.report("UNCHANGED")
+    batch = ImportBatch(
+        file_name=filename[:255], import_type=kind.upper(),
+        status="PARTIAL" if any(row.errors for row in plan.rows) else "OK",
+        created_count=(len(plan.pending) if kind == "snapshots" else
+                       sum(row.change["action"] == "created" for row in plan.pending)),
+        error_count=sum(bool(row.errors) for row in plan.rows),
+    )
+    db.add(batch)
+    db.flush()
+    for pending in plan.pending:
+        if kind == "snapshots":
+            pending.record.import_batch_id = batch.id
+        for key, value in pending.updates.items():
+            setattr(pending.record, key, value)
+        db.add(pending.record)
+    db.flush()
+
+    recalculated = 0
+    if kind == "snapshots":
+        for pending in plan.pending:
+            recalculate(db, pending.record.client_id)
+            result = present_snapshot(pending.record)
+            pending.change.update({key: result[key] for key in ("dynamics_code", "dynamics_name", "category")})
+            recalculated += 1
+    else:
+        for pending in plan.pending:
+            if "connection_date" in pending.updates:
+                recalculate(db, pending.record.id)
+
+    report = plan.report(batch.status)
+    report["batch_id"] = batch.id
+    if kind == "snapshots":
+        report["recalculated_clients"] = recalculated
+    db.commit()
+    return report

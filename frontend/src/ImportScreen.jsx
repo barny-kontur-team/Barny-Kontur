@@ -2,18 +2,19 @@ import { useRef, useState } from 'react';
 import { Badge, Button, Field, Metric, Select, Table } from './ui';
 import { dateText, inspectRows } from './demo';
 
-const periods = ['I квартал 2026', 'II квартал 2026', 'III квартал 2026', 'IV квартал 2026'];
-const sampleNames = ['С ошибками строк', 'С дубликатом'];
+const quarters = ['I', 'II', 'III', 'IV'];
 const snapshotMode = 'Срез документов';
 const clientMode = 'Справочник клиентов';
-const sampleClients = [{ id: '1000001' }, { id: '1000003' }];
+const sampleNames = ['С ошибками строк', 'С дубликатом'];
+const sampleClients = [{ id: '1000001', name: 'Клиент 1' }, { id: '1000003', name: 'Клиент 2' }];
 
 function downloadErrors(errors) {
   const escape = (value) => {
     const cell = String(value ?? '');
-    return '"' + (/^[\s]*[=+@-]/.test(cell) ? "'" : '') + cell.replaceAll('"', '""') + '"';
+    return '"' + (/^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? "'" : '') + cell.replaceAll('"', '""') + '"';
   };
-  const csv = ['Строка;Идентификатор;Причина', ...errors.map(({ row, id, reason }) => [row, id, reason].map(escape).join(';'))].join('\r\n');
+  const csv = ['Строка;Код КЦР;Причина', ...errors.map(({ row, kcr_code, reason }) =>
+    [row, kcr_code, reason].map(escape).join(';'))].join('\r\n');
   const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
@@ -22,25 +23,71 @@ function downloadErrors(errors) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function demoReport(duplicate) {
+  const rows = [['Код КЦР', 'Всего документов', 'Не передано документов'], ['1000001', 30, 1], ['1000003', 10, 0],
+    duplicate ? ['1000001', 30, 1] : ['9990001', 20, 3], [null, 12, 2]];
+  const report = inspectRows(rows, sampleClients);
+  const errors = report.errors.map(({ row, id, reason }) => ({ row, kcr_code: id, reason }));
+  if (duplicate) errors.unshift({ row: 2, kcr_code: '1000001', reason: 'Повтор кода КЦР в одном файле' });
+  return {
+    status: duplicate ? 'REJECTED' : 'PREVIEW',
+    message: duplicate ? 'В файле повторяется код КЦР.' : null,
+    count: report.count, created: duplicate ? 0 : report.accepted.length, updated: 0, unchanged: 0,
+    error_count: errors.length, errors,
+    changes: duplicate ? [] : report.accepted.map(({ id, missing }) => ({
+      kcr_code: id, client: sampleClients.find((client) => client.id === id).name,
+      after_missing_documents: missing, dynamics_name: 'Нет сравнения',
+    })),
+  };
+}
+
+function valueText(value) {
+  if (value == null) return '—';
+  if (typeof value === 'boolean') return value ? 'Да' : 'Нет';
+  return value;
+}
+
+function Changes({ changes, snapshots, done }) {
+  const headers = ['Код КЦР', 'Клиент', snapshots ? 'Непереданные документы, было → стало' : 'Поля, было → стало'];
+  if (snapshots && done) headers.push('Новая динамика');
+  return <Table headers={headers} label="Изменения по клиентам">
+    {changes.map((change) => <tr key={change.kcr_code}>
+      <td>{change.kcr_code}</td>
+      <td>{change.client}</td>
+      <td>{snapshots
+        ? <>{valueText(change.before_missing_documents)} → {change.after_missing_documents}
+          {change.previous_snapshot_date && <div className="muted">Предыдущий срез {dateText(change.previous_snapshot_date)}</div>}</>
+        : change.fields.map(({ field, before, after }) => before !== after &&
+          <div key={field}><strong>{field}</strong>{' · '}{valueText(before)} → {valueText(after)}</div>)}</td>
+      {snapshots && done && <td>
+        <Badge>{change.dynamics_name}</Badge>
+        {change.category && change.category !== change.dynamics_name && <div className="muted">{change.category}</div>}
+      </td>}
+    </tr>)}
+  </Table>;
+}
+
 export default function ImportScreen({ batches, onImport, openClients }) {
   const [mode, setMode] = useState(snapshotMode);
-  const [period, setPeriod] = useState(periods[3]);
+  const [quarter, setQuarter] = useState('IV');
+  const [year, setYear] = useState('2026');
   const [date, setDate] = useState('2026-11-20');
   const [source, setSource] = useState(null);
-  const [report, setReport] = useState(null);
-  const [meta, setMeta] = useState(null);
-  const [result, setResult] = useState(null);
-  const [showRows, setShowRows] = useState(false);
+  const [sheet, setSheet] = useState('');
+  const [sheets, setSheets] = useState([]);
+  const [view, setView] = useState(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef(null);
 
   function choose(file) {
     setMessage('');
+    setSource(null);
+    setSheets([]);
+    setSheet('');
     if (!file) return;
     if (!/\.xlsx$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
       setMessage('Выберите файл .xlsx размером до 10 МБ.');
-      setSource(null);
       return;
     }
     setSource({ file, name: file.name });
@@ -48,43 +95,20 @@ export default function ImportScreen({ batches, onImport, openClients }) {
 
   async function inspect(event) {
     event.preventDefault();
+    if (!source || busy) return;
     setMessage('');
-    if (!source || (mode === snapshotMode && !date)) return;
     setBusy(true);
+    const kind = mode === clientMode ? 'clients' : 'snapshots';
+    const meta = { name: source.name, kind, sheet, demo: !source.file,
+      date: kind === 'snapshots' ? date : '', period: kind === 'snapshots' ? quarter + ' квартал ' + year : '' };
     try {
-      if (source.file) {
-        const { default: read } = await import('read-excel-file');
-        const [, ...rows] = await read(source.file);
-        const count = rows.filter((row) => row.some((cell) => cell != null && String(cell).trim())).length;
-        setReport({ count, errors: [] });
+      const report = source.file ? await onImport(meta, source.file, true) : demoReport(source.duplicate);
+      if (report.sheets?.length) {
+        setSheets(report.sheets);
+        setMessage(report.message);
       } else {
-        const rows = [['Код КЦР', 'Всего документов', 'Не передано документов'], ['1000001', 30, 1], ['1000003', 10, 0],
-          source.duplicate ? ['1000001', 30, 1] : ['9990001', 20, 3], [null, 12, 2]];
-        setReport(inspectRows(rows, sampleClients));
+        setView({ meta, report, done: false });
       }
-      const kind = mode === clientMode ? 'clients' : 'snapshots';
-      setMeta({ name: source.name, kind, date: kind === 'snapshots' ? date : '', period: kind === 'snapshots' ? period : '' });
-    } catch (error) {
-      setMessage(source.file && !/^[А-ЯЁ]/u.test(error.message) ? 'Не удалось прочитать Excel-файл. Проверьте формат и попробуйте снова.' : error.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function reset() {
-    setReport(null);
-    setMeta(null);
-    setResult(null);
-    setShowRows(false);
-    setMessage('');
-  }
-
-  async function commit() {
-    if (busy) return;
-    setBusy(true);
-    setMessage('');
-    try {
-      setResult(source.file ? await onImport(meta, source.file) : { created: report.accepted.length });
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -92,64 +116,107 @@ export default function ImportScreen({ batches, onImport, openClients }) {
     }
   }
 
-  const done = result !== null;
-  const demo = Boolean(source && !source.file);
-  const step = done ? 2 : report ? 1 : 0;
-  const fatal = demo && report && (report.duplicates > 0 || !report.accepted.length);
+  async function commit() {
+    if (busy) return;
+    const { meta, report } = view;
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = meta.demo ? { ...report, status: 'PARTIAL' } : await onImport(meta, source.file);
+      setView({ meta, report: result, done: true });
+    } catch (error) {
+      if (error.detail?.status === 'REJECTED') setView({ meta, report: error.detail, done: false });
+      else setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const { done, report, meta } = view || {};
+  const step = done ? 2 : view ? 1 : 0;
+  const rejected = report?.status === 'REJECTED';
+  const saveCount = report ? report.created + report.updated : 0;
   return <>
-    <nav className="tabs steps" aria-label="Шаги загрузки">{['1 Параметры', '2 Предпросмотр', '3 Результат'].map((item, index) => <span key={item} className={index === step ? 'selected' : ''} aria-current={index === step ? 'step' : undefined}>{item}</span>)}</nav>
-    {message && <p className="notice red" role="alert" style={{ overflowWrap: 'anywhere' }}>{message}</p>}
-    {!report ? <div className="split">
+    <nav className="tabs steps" aria-label="Шаги загрузки">{['1 Параметры', '2 Предпросмотр', '3 Результат'].map((item, index) =>
+      <span key={item} className={index === step ? 'selected' : ''} aria-current={index === step ? 'step' : undefined}>{item}</span>)}</nav>
+    {message && <p className="notice red" role="alert">{message}</p>}
+    {!view ? <div className="split">
       <form className="card" onSubmit={inspect}>
         <h2>Импорт Excel</h2>
-        <Field label="Тип файла"><Select disabled={busy} value={mode} onChange={(value) => { setMode(value); setSource(null); setMessage(''); }} options={[snapshotMode, clientMode]} /></Field>
+        <Field label="Тип файла"><Select disabled={busy} value={mode} onChange={(value) => { setMode(value); choose(null); }}
+          options={[snapshotMode, clientMode]} /></Field>
         {mode === snapshotMode && <>
-          <Field label="Отчётный период"><Select value={period} onChange={setPeriod} options={periods} disabled={busy} /></Field>
+          <div className="row wrap">
+            <Field label="Квартал"><Select value={quarter} onChange={setQuarter} options={quarters} disabled={busy} /></Field>
+            <Field label="Год отчётного периода"><input type="number" min="1000" max="9999" required value={year}
+              onChange={(event) => setYear(event.target.value)} disabled={busy} /></Field>
+          </div>
           <Field label="Дата среза"><input type="date" required value={date} onChange={(event) => setDate(event.target.value)} disabled={busy} /></Field>
         </>}
         <div className="field"><span>Excel-файл</span>
           <input ref={input} type="file" accept=".xlsx" hidden onChange={(event) => { choose(event.target.files[0]); event.target.value = ''; }} />
-          <button type="button" className="dropzone" disabled={busy} onClick={() => input.current.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!busy) choose(event.dataTransfer.files[0]); }}>
+          <button type="button" className="dropzone" disabled={busy} onClick={() => input.current.click()} onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => { event.preventDefault(); if (!busy) choose(event.dataTransfer.files[0]); }}>
             <strong>{source?.name || 'Перетащите .xlsx сюда или выберите файл'}</strong><small>До 10 МБ</small>
           </button>
         </div>
-        <div className="between"><Button disabled={busy} onClick={() => input.current.click()}>Выбрать файл</Button><Button type="submit" primary disabled={!source || busy}>{busy ? 'Проверяем…' : 'Предпросмотр'}</Button></div>
+        {!!sheets.length && <Field label="Лист Excel"><Select value={sheet} onChange={setSheet} options={sheets}
+          empty="Выберите лист" required disabled={busy} /></Field>}
+        <div className="between"><Button disabled={busy} onClick={() => input.current.click()}>Выбрать файл</Button>
+          <Button type="submit" primary disabled={!source || busy || (sheets.length > 0 && !sheet)}>{busy ? 'Проверяем…' : 'Предпросмотр'}</Button></div>
       </form>
       <aside className="card stack">
         <h2>Требования к файлу</h2>
-        <ul><li>{mode === clientMode ? 'Код КЦР, ИНН, Название организации' : 'Код КЦР, Документов всего, Не передано документов'}</li><li>При ошибке сервер отклоняет весь файл.</li></ul>
+        <ul>
+          <li>{mode === clientMode ? 'Код КЦР, ИНН, Название организации' : 'Код КЦР, Не передано документов'}</li>
+          {mode === snapshotMode && <li>В первом срезе клиента за квартал укажите «Документов всего».</li>}
+          <li>При дубле кода КЦР файл отклоняется целиком.</li>
+        </ul>
         {mode === snapshotMode && <><h3>Демо · примеры срезов</h3>
-          <div className="row wrap">{sampleNames.map((name, index) => <Button disabled={busy} key={name} onClick={() => { setMessage(''); setSource({ name: 'Демо · ' + name, duplicate: index === 1 }); }}>{name}</Button>)}</div></>}
+          <div className="row wrap">{sampleNames.map((name, index) => <Button disabled={busy} key={name} onClick={() => {
+            choose(null);
+            setSource({ name: 'Демо · ' + name, duplicate: index === 1 });
+          }}>{name}</Button>)}</div></>}
         <h3>Загрузки за эту сессию</h3>
-        {batches.length ? batches.map((batch, index) => <div className="inset" key={index}><strong>{batch.name}</strong><div className="muted">{batch.date && dateText(batch.date) + ' · '}{batch.accepted} принято</div></div>) : <p>Загрузок пока нет.</p>}
+        {batches.length ? batches.map((batch) => <div className="inset" key={batch.result.batch_id}>
+          <strong>{batch.meta.name}</strong>
+          <div className="muted">{batch.meta.date && dateText(batch.meta.date) + ' · '}
+            {batch.result.created} добавлено · {batch.result.updated} обновлено · {batch.result.error_count} с ошибками</div>
+          <Button disabled={busy} onClick={() => { setMessage(''); setView({ meta: batch.meta, report: batch.result, done: true }); }}>Открыть результат</Button>
+        </div>) : <p>Загрузок пока нет.</p>}
       </aside>
     </div> : <section className="card stack">
       <div className="between">
-        <div><h2>{done ? 'Импорт завершён' : fatal ? 'Файл отклонён' : showRows ? 'В файле есть ошибки' : 'Предварительный просмотр'}</h2><p>{meta.name}{meta.date && ' · ' + meta.period + ' · ' + dateText(meta.date)}</p></div>
-        <Badge tone={done ? 'green' : fatal ? 'red' : report.errors.length ? 'amber' : 'blue'}>{done ? 'Завершено' : report.duplicates ? 'Дубликат' : report.errors.length ? 'Есть ошибки' : 'Предпросмотр'}</Badge>
+        <div><h2>{done ? 'Импорт завершён' : rejected ? 'Файл отклонён' : 'Предварительный просмотр'}</h2>
+          <p>{meta.name}{meta.sheet && ' · ' + meta.sheet}{meta.date && ' · ' + meta.period + ' · ' + dateText(meta.date)}</p></div>
+        {meta.demo && <Badge>Демо</Badge>}
       </div>
       <div className="metrics">
-        {(!done || demo) && <Metric label={demo ? 'Строк в файле' : 'Строк на первом листе'} value={report.count} />}
-        {done && <Metric label="Принято строк" value={result.created} />}
-        {demo && !done && <Metric label="Готово к импорту" value={fatal ? 0 : report.accepted.length} />}
-        {(demo || done) && <Metric label="Отклонено строк" value={fatal ? report.count : report.errors.length} />}
+        <Metric label="Строк в файле" value={report.count} />
+        <Metric label={done ? 'Добавлено' : 'Будет добавлено'} value={report.created} />
+        <Metric label={done ? 'Обновлено' : 'Будет обновлено'} value={report.updated} />
+        <Metric label="Строк с ошибками" value={report.error_count} />
+        {report.unchanged > 0 && <Metric label="Без изменений" value={report.unchanged} />}
       </div>
-      {fatal && <p className="notice red">{report.duplicates ? 'Удалите дубликаты идентификаторов и загрузите исправленный файл. Данные не сохранены.' : 'Исправьте ошибки и загрузите файл повторно.'}</p>}
-      {!demo && !done && <p>Это предварительный просмотр первого листа. Сервер проверит файл перед сохранением.</p>}
-      {done && <p>{source?.file
-        ? 'Результат сохранён в базе.'
-        : 'Демонстрационный пример: изменения только на экране, в базу не записаны.'}</p>}
-      {(showRows || fatal) && !done && <Table headers={['Строка', 'Идентификатор', 'Причина']} label="Ошибки импорта">
-        {report.errors.map(({ row, id, reason }) => <tr key={row}><td>{row}</td><td>{id || '—'}</td><td>{reason}</td></tr>)}
-      </Table>}
+      {report.message && <p className="notice red" role="alert">{report.message}</p>}
+      {!done && !rejected && !saveCount && <p>Все данные из файла уже совпадают со справочником.</p>}
+      {!rejected && !!report.error_count && <p className="notice">{done ? 'Строки с ошибками пропущены.' : 'Будут сохранены только строки без ошибок.'}</p>}
+      {!!report.errors.length && <section className="stack">
+        <div className="between"><h3>Ошибки импорта</h3><Button onClick={() => downloadErrors(report.errors)}>Скачать ошибки CSV</Button></div>
+        <Table headers={['Строка Excel', 'Код КЦР', 'Причина']} label="Ошибки импорта">
+          {report.errors.map(({ row, kcr_code, reason }) => <tr key={row}><td>{row}</td><td>{kcr_code || '—'}</td><td>{reason}</td></tr>)}
+        </Table>
+      </section>}
+      {!!report.changes.length && <section className="stack">
+        <h3>Изменения по клиентам</h3>
+        <Changes changes={report.changes} snapshots={meta.kind === 'snapshots'} done={done} />
+      </section>}
       <div className="between">
-        <div className="row wrap">
-          {!done && <Button disabled={busy} onClick={() => { if (fatal) setSource(null); reset(); }}>{fatal ? 'Выбрать другой файл' : 'Назад к файлу'}</Button>}
-          {report.errors.length > 0 && <Button onClick={() => downloadErrors(report.errors)}>Скачать отчёт ошибок</Button>}
-        </div>
-        {done ? <Button primary onClick={openClients}>Перейти к клиентам</Button> : !fatal && (report.errors.length && !showRows ?
-          <Button primary onClick={() => setShowRows(true)}>Посмотреть ошибки</Button> :
-          <Button disabled={busy} primary onClick={commit}>{busy ? 'Импортируем…' : demo ? 'Импортировать ' + report.accepted.length + ' строк' : 'Проверить и импортировать'}</Button>)}
+        <Button disabled={busy} onClick={() => { if (done) choose(null); setView(null); setMessage(''); }}>
+          {done ? 'Новая загрузка' : 'Назад к файлу'}</Button>
+        {done ? <Button primary onClick={openClients}>Перейти к клиентам</Button> :
+          !rejected && saveCount > 0 && <Button disabled={busy} primary onClick={commit}>
+            {busy ? 'Сохраняем…' : 'Сохранить строки (' + saveCount + ')'}</Button>}
       </div>
     </section>}
   </>;

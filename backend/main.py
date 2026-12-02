@@ -1,8 +1,4 @@
-"""Точка входа API: FastAPI, /health, подключение модулей-заглушек.
-
-Модули (importer, dynamics, calls, ai) пока возвращают 501 — рабочие функции
-в спринте 3 (см. спецификацию архитектуры, раздел «Скелет решения»).
-"""
+"""Точка входа FastAPI и подключение модулей сервиса."""
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -12,7 +8,8 @@ from ai.router import router as ai_router
 from config import settings
 from db import check_db, init_db
 from dynamics.router import router as dynamics_router
-from importer.router import router as importer_router
+from dynamics.service import present, recalculate_client
+from importer.router import create_router as create_importer_router
 
 
 @asynccontextmanager
@@ -23,7 +20,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
-app.include_router(importer_router, prefix="/api")
+app.include_router(create_importer_router(recalculate_client, present), prefix="/api")
 app.include_router(dynamics_router, prefix="/api")
 app.include_router(calls_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")
