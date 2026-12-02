@@ -11,8 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from call_context import last_calls
 from db import SessionLocal
-from models import Client, DocumentSnapshot, WorkCycle
+from models import CallList, CallListEntry, Client, DocumentSnapshot, WorkCycle
+from reporting_periods import period_forms
 
 from .service import client_types, present
 
@@ -28,20 +30,6 @@ def _iso(value: date | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def _total_ref(snapshot: DocumentSnapshot, previous_total: int | None) -> int | None:
-    """Опорный total периода: в повторных срезах колонка пустая.
-
-    Берём значение из первого среза периода; если его нет — восстанавливаем
-    из процента, иначе тянем последнее известное.
-    """
-    if snapshot.total_documents is not None:
-        return snapshot.total_documents
-    percent = snapshot.missing_percent
-    if percent and snapshot.missing_documents:
-        return round(snapshot.missing_documents / (percent / 100))
-    return previous_total
-
-
 def _in_pool(client: Client, snapshot: DocumentSnapshot) -> bool:
     """Пул обзвона: есть непереданные, известен total, доля ≥ 5% или новичок."""
     if client.is_do_not_work or snapshot.missing_documents <= 0:
@@ -55,10 +43,13 @@ def _in_pool(client: Client, snapshot: DocumentSnapshot) -> bool:
 
 def _history(client: Client, rows: list[DocumentSnapshot]) -> list[dict]:
     history: list[dict] = []
-    previous_total: int | None = None
+    totals: dict[str, int] = {}
     for snapshot in rows:
-        total = _total_ref(snapshot, previous_total)
-        previous_total = total
+        forms = period_forms(snapshot.reporting_period)
+        period = forms[0] if forms else snapshot.reporting_period
+        if snapshot.total_documents is not None:
+            totals.setdefault(period, snapshot.total_documents)
+        total = totals.get(period)
         item = present(snapshot)
         history.append({
             "snapshot_id": item["snapshot_id"],
@@ -78,14 +69,21 @@ def _history(client: Client, rows: list[DocumentSnapshot]) -> list[dict]:
 
 
 @router.get("/clients")
-def list_clients(db: Session = Depends(get_db)) -> dict:
-    """Список клиентов с историей срезов. ID здесь — ID базы, не код КЦР."""
-    clients = db.scalars(select(Client).order_by(Client.kcr_code)).all()
-    rows = db.scalars(
-        select(DocumentSnapshot).order_by(
-            DocumentSnapshot.client_id, DocumentSnapshot.snapshot_date, DocumentSnapshot.id,
+def list_clients(call_list_id: int | None = None, db: Session = Depends(get_db)) -> dict:
+    """Клиенты с историей. Для операторского экрана можно ограничить текущим списком."""
+    query = select(Client).order_by(Client.kcr_code)
+    if call_list_id is not None:
+        query = query.join(CallListEntry).join(CallList).where(
+            CallListEntry.list_id == call_list_id, CallList.is_current.is_(True),
         )
-    ).all()
+    clients = db.scalars(query).all()
+    calls = last_calls(db, [client.id for client in clients] if call_list_id is not None else None)
+    snapshots_query = select(DocumentSnapshot).order_by(
+        DocumentSnapshot.client_id, DocumentSnapshot.snapshot_date, DocumentSnapshot.id,
+    )
+    if call_list_id is not None:
+        snapshots_query = snapshots_query.where(DocumentSnapshot.client_id.in_([client.id for client in clients]))
+    rows = db.scalars(snapshots_query).all()
     by_client: dict[int, list[DocumentSnapshot]] = {}
     for snapshot in rows:
         by_client.setdefault(snapshot.client_id, []).append(snapshot)
@@ -112,6 +110,7 @@ def list_clients(db: Session = Depends(get_db)) -> dict:
             "do_not_call": bool(client.is_do_not_work),
             "last_closed_stage": closed_stages.get(client.id),
             "first_appearance_date": _iso(client.first_appearance_date),
+            "last_call": calls.get(client.id),
             "history": history,
             "last": history[-1] if history else None,
             "previous": history[-2] if len(history) > 1 else None,

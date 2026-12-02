@@ -10,26 +10,28 @@ export const dateText = (date) => date ? date.slice(0, 10).split('-').reverse().
 export const dateStatus = (date) => !date ? '' : date < today ? 'Просрочен' : date === today ? 'Сегодня' : 'Не наступил';
 
 export function canCall(client, threshold = 5) {
-  const { missing, total } = client.snapshots[0];
-  return total > 0 && missing > 0 && (client.types.includes('Новичок') || missing / total * 100 >= threshold)
+  const { date, missing, total, percent, novice } = client.workSnapshot || client.snapshots[0];
+  return total > 0 && missing > 0 && (novice || percent >= threshold)
     && !client.tags.some((tag) => tag === 'Не работать' || tag === 'Претензия')
-    && client.stage !== stages[5] && (!client.due || client.due <= today);
+    && (!client.due || (date >= client.due && date > client.lastCallDate));
 }
 
 export function recommendation(client) {
   if (client.tags.includes('Не работать')) return 'Клиент исключён из обзвона.';
   if (client.tags.includes('Претензия')) return 'Проверьте состояние претензии и санкций.';
-  const { missing, total } = client.snapshots[0];
+  const { missing, total } = client.workSnapshot || client.snapshots[0];
   if (!total) return 'Проверьте данные последнего среза.';
-  if (!missing || client.stage === stages[5]) return 'Активных действий не требуется.';
-  if (client.due > today) return 'Дождитесь обещанного срока ' + dateText(client.due) + '.';
+  if (!missing) return 'Активных действий не требуется.';
+  if (client.due && (client.due > today || !canCall(client, 0))) {
+    return 'Проверьте документы по новому срезу. Обещанный срок: ' + dateText(client.due) + '.';
+  }
   if (!canCall(client)) return 'Проверьте данные в следующем срезе.';
-  return client.calls.length ? 'Проверьте остаток и запланируйте повторный звонок.' : 'Запланируйте первый звонок.';
+  return client.calls.length ? 'Проверьте остаток перед звонком.' : 'Свяжитесь с клиентом из списка обзвона.';
 }
 
 export const priorities = (clients) => clients.filter((client) => canCall(client)).sort((a, b) =>
-  Number(Boolean(b.next || b.due) && (b.next || b.due) < today) -
-  Number(Boolean(a.next || a.due) && (a.next || a.due) < today)
+  Number(Booleanb.due && b.due < today) -
+  Number(Booleana.due && a.due < today)
   || Number(b.types.includes('Хронический')) - Number(a.types.includes('Хронический'))
   || b.snapshots[0].missing - a.snapshots[0].missing);
 

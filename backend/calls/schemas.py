@@ -11,6 +11,7 @@ class TakeRequest(BaseModel):
 
     operator_id: int = Field(gt=0)
     takeover: bool = False
+    expected_operator_id: int | None = Field(default=None, gt=0)
 
 
 class CallRequest(BaseModel):

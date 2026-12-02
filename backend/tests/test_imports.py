@@ -10,11 +10,13 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from call_lists import get_db as call_lists_db
+from calls.router import get_db as calls_db
 from db import Base
 from dynamics.router import get_db as dynamics_db
 from importer.router import get_db
 from main import app
-from models import Client, DocumentSnapshot, ImportBatch, WorkCycle
+from models import AppUser, Client, DocumentSnapshot, ImportBatch, WorkCycle
 
 FIXTURES = Path(__file__).resolve().parents[2] / "data/test/h02"
 GOOD = FIXTURES / "01_Корректные_импорты"
@@ -33,14 +35,14 @@ def api():
         with sessions() as db:
             yield db
 
-    app.dependency_overrides[get_db] = override
-    app.dependency_overrides[dynamics_db] = override
+    dependencies = (get_db, dynamics_db, call_lists_db, calls_db)
+    app.dependency_overrides.update(dict.fromkeys(dependencies, override))
     try:
         with TestClient(app) as client:
             yield client, sessions
     finally:
-        app.dependency_overrides.pop(get_db, None)
-        app.dependency_overrides.pop(dynamics_db, None)
+        for dependency in dependencies:
+            app.dependency_overrides.pop(dependency, None)
         engine.dispose()
 
 
@@ -268,3 +270,80 @@ def test_imported_vip_and_calculated_types_coexist_with_snapshot_dynamics(api):
     assert latest["is_novice"] is True
     assert latest["show_novice_badge"] is False
     assert latest["dynamics_code"] == "ALL_TRANSFERRED"
+
+
+def test_review_workflow_persists_import_and_shared_call_lists(api):
+    client, sessions = api
+    with sessions.begin() as db:
+        db.add_all(AppUser(id=number, full_name=f"Оператор {number}", login=f"operator{number}",
+                          password_hash="fixture", role="OPERATOR", is_active=True)
+                   for number in (1, 2, 3))
+
+    assert upload(client, "clients", xlsx(
+        CLIENT_HEADER,
+        ("1000001", "0012345678", "Тест 1"),
+        ("1000002", "0012345679", "Тест 2"),
+    )).status_code == 200
+    snapshot = upload(client, "snapshots", xlsx(
+        SNAPSHOT_HEADER, ("1000001", 20, 4), ("1000002", 40, 4), ("9999999", 10, 5),
+    )).json()
+    assert snapshot["status"] == "PARTIAL"
+    assert snapshot["error_count"] == 1
+    batch_id = snapshot["batch_id"]
+    assert client.get("/api/imports").json()["batches"][0]["id"] == batch_id
+    saved = client.get(f"/api/imports/{batch_id}").json()
+    assert saved["report"] == snapshot
+    assert saved["meta"]["period"] == "2026-Q1"
+
+    one, two = snapshot["changes"]
+    assert client.get("/api/call-lists/current").json() == {"list": None}
+    first = client.post("/api/call-lists", json={"period": "2026-Q1", "snapshot_ids": [one["snapshot_id"]]})
+    assert first.status_code == 201, first.text
+    first_id = first.json()["id"]
+    scoped = f"?call_list_id={first_id}"
+    customers = client.get("/api/clients" + scoped).json()["clients"]
+    assert [item["kcr_code"] for item in customers] == ["1000001"]
+    customer_id = customers[0]["id"]
+    take_path = f"/api/clients/{customer_id}/take"
+    assert client.post(take_path + scoped, json={"operator_id": 1}).status_code == 200
+    assert client.post(take_path + scoped, json={"operator_id": 2}).status_code == 409
+    assert client.post(take_path + scoped, json={
+        "operator_id": 2, "takeover": True, "expected_operator_id": 1,
+    }).status_code == 200
+    assert client.post(take_path + scoped, json={
+        "operator_id": 3, "takeover": True, "expected_operator_id": 1,
+    }).status_code == 409
+    assert client.get("/api/work" + scoped).json()["work"][0]["operator_id"] == 2
+
+    calls = f"/api/clients/{customer_id}/calls"
+    assert client.post(calls + scoped, json={
+        "operator_id": 2, "promised_date": "2026-04-25", "called_at": "2026-04-21T12:00:00",
+    }).status_code == 201
+    assert client.post("/api/call-lists", json={
+        "period": "2026-Q1", "snapshot_ids": [one["snapshot_id"]],
+    }).status_code == 422
+    second = client.post("/api/call-lists", json={"period": "2026-Q1", "snapshot_ids": [two["snapshot_id"]]})
+    assert second.status_code == 201, second.text
+    second_id = second.json()["id"]
+    assert client.get("/api/call-lists/current").json()["list"]["id"] == second_id
+    publications = client.get("/api/call-lists").json()["lists"]
+    assert [(item["id"], item["count"], item["current"]) for item in publications] == [
+        (second_id, 1, True), (first_id, 1, False),
+    ]
+    archived = client.get(f"/api/call-lists/{first_id}").json()
+    assert archived["current"] is False
+    assert [item["kcr_code"] for item in archived["members"]] == ["1000001"]
+    assert client.get("/api/clients" + scoped).json()["clients"] == []
+    assert client.get(calls + scoped).status_code == 409
+    assert client.get(calls).json()["calls"][0]["promised_date"] == "2026-04-25"
+    assert client.get(take_path.replace("/take", "/work")).json()["operator_id"] == 2
+
+    next_snapshot = upload(client, "snapshots", xlsx(
+        SNAPSHOT_HEADER, ("1000001", None, 2),
+    ), day="2026-05-20", period="I кв. 2026").json()
+    saved_change = next_snapshot["changes"][0]
+    assert client.post("/api/call-lists", json={
+        "period": "2026-Q1", "snapshot_ids": [saved_change["snapshot_id"]],
+    }).status_code == 201
+    updated = client.get("/api/clients").json()["clients"][0]
+    assert (updated["last"]["missing"], updated["last"]["total"], updated["last"]["percent"]) == (2, 20, 10.0)

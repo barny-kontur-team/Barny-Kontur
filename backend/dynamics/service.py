@@ -73,6 +73,7 @@ def present(s: DocumentSnapshot) -> dict:
 def present_imported_snapshot(snapshot: DocumentSnapshot, client: DbClient) -> dict:
     details = present(snapshot)
     return {
+        "snapshot_id": details["snapshot_id"],
         "dynamics_code": details["dynamics_code"],
         "dynamics_name": details["dynamics_name"],
         "category": details["category"],

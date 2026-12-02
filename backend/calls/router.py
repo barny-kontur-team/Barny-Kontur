@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from calls import service
@@ -24,6 +25,7 @@ from calls.schemas import (
     WorkOut,
 )
 from db import SessionLocal
+from models import CallList, CallListEntry
 
 router = APIRouter(tags=["calls"])
 
@@ -33,12 +35,26 @@ def get_db():
         yield db
 
 
+def _require_current_list(db: Session, list_id: int | None, client_id: int, *, lock: bool = False) -> None:
+    if list_id is None:
+        return
+    query = (
+        select(CallList.id).join(CallListEntry)
+        .where(CallList.id == list_id, CallList.is_current.is_(True),
+               CallListEntry.client_id == client_id)
+    )
+    if lock:
+        query = query.with_for_update(read=True, of=CallList)
+    if db.scalar(query) is None:
+        raise HTTPException(409, "Список на обзвон обновился. Откройте текущий список.")
+
+
 def _http_error(exc: service.CallsError) -> NoReturn:
     if isinstance(exc, service.ClientNotFound):
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
     if isinstance(exc, service.AlreadyTaken):
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
-    if isinstance(exc, service.NotOwner):
+    if isinstance(exc, (service.NotOwner, service.OwnershipChanged)):
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
     if isinstance(exc, service.NoActiveCycle):
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
@@ -61,11 +77,13 @@ def _work_out(client_id: int, cycle, operator_name: str | None) -> WorkOut:
 
 @router.post("/clients/{client_id}/take", response_model=TakeOut)
 def take_client(client_id: int, payload: TakeRequest,
-                db: Session = Depends(get_db)) -> TakeOut:
+                call_list_id: int | None = None, db: Session = Depends(get_db)) -> TakeOut:
     """Взять клиента в работу. Повторно — идемпотентно; у коллеги — с takeover."""
+    _require_current_list(db, call_list_id, client_id, lock=True)
     try:
         cycle, takeover = service.take_client(
             db, client_id, payload.operator_id, takeover=payload.takeover,
+            expected_operator_id=payload.expected_operator_id,
         )
     except service.CallsError as exc:
         _http_error(exc)
@@ -76,8 +94,9 @@ def take_client(client_id: int, payload: TakeRequest,
 @router.post("/clients/{client_id}/calls", response_model=CallOut,
              status_code=status.HTTP_201_CREATED)
 def add_call(client_id: int, payload: CallRequest,
-             db: Session = Depends(get_db)) -> CallOut:
+             call_list_id: int | None = None, db: Session = Depends(get_db)) -> CallOut:
     """Записать звонок: результат, комментарий и обязательный срок клиента."""
+    _require_current_list(db, call_list_id, client_id, lock=True)
     try:
         communication = service.add_call(
             db, client_id, payload.operator_id, payload.promised_date,
@@ -104,7 +123,8 @@ def add_call(client_id: int, payload: CallRequest,
 
 
 @router.get("/clients/{client_id}/calls", response_model=CallsOut)
-def list_calls(client_id: int, db: Session = Depends(get_db)) -> CallsOut:
+def list_calls(client_id: int, call_list_id: int | None = None, db: Session = Depends(get_db)) -> CallsOut:
+    _require_current_list(db, call_list_id, client_id)
     """История коммуникаций по клиенту, новые сверху."""
     try:
         rows = service.list_calls(db, client_id)
@@ -141,9 +161,9 @@ def get_work(client_id: int, db: Session = Depends(get_db)) -> WorkOut:
 
 
 @router.get("/work", response_model=WorkListOut)
-def list_work(db: Session = Depends(get_db)) -> WorkListOut:
+def list_work(call_list_id: int | None = None, db: Session = Depends(get_db)) -> WorkListOut:
     """Все активные циклы: ответственный, этап, последний звонок."""
-    return WorkListOut(work=service.list_work(db))
+    return WorkListOut(work=service.list_work(db, call_list_id))
 
 
 @router.get("/users", response_model=UsersOut)

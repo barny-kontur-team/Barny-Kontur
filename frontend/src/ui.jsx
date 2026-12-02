@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export function Button({ primary, danger, className = '', type = 'button', ...props }) {
   return <button type={type} className={`button ${primary ? 'primary' : ''} ${danger ? 'danger-button' : ''} ${className}`} {...props} />;
@@ -29,10 +29,24 @@ export function Select({ value, onChange, options, empty, ...props }) {
   </select>;
 }
 
-export function Table({ headers, children, empty, label }) {
-  return <div className="table-wrap"><table aria-label={label}><thead><tr>{headers.map((header) => <th key={header} scope="col">{header}</th>)}</tr></thead>
-    <tbody>{empty ? <tr><td className="empty" colSpan={headers.length}>Ничего не найдено.</td></tr> : children}</tbody>
-  </table></div>;
+export function Table({ headers, children, empty, label, pageSize }) {
+  const [page, setPage] = useState(0);
+  const count = pageSize ? children.length : 0;
+  const pages = count ? Math.ceil(count / pageSize) : 1;
+  const selected = Math.min(page, pages - 1);
+  const first = pageSize ? selected * pageSize : 0;
+  const rows = pageSize ? children.slice(first, first + pageSize) : children;
+
+  return <>
+    <div className="table-wrap"><table aria-label={label}><thead><tr>{headers.map((header) => <th key={header} scope="col">{header}</th>)}</tr></thead>
+      <tbody>{empty ? <tr><td className="empty" colSpan={headers.length}>Ничего не найдено.</td></tr> : rows}</tbody>
+    </table></div>
+    {pages > 1 && <div className="between wrap" aria-label="Страницы таблицы">
+      <span className="muted">{first + 1}–{Math.min(first + pageSize, count)} из {count}</span>
+      <div className="row"><Button onClick={() => setPage(selected - 1)} disabled={selected === 0}>Предыдущая</Button>
+        <Button onClick={() => setPage(selected + 1)} disabled={selected === pages - 1}>Следующая</Button></div>
+    </div>}
+  </>;
 }
 
 export function Panel({ title, subtitle, onClose, children, modal = false }) {

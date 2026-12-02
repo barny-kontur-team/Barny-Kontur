@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from calls.router import router as calls_router
 from ai.router import router as ai_router
+from call_lists import router as call_lists_router
 from config import settings
 from db import check_db, init_db
 from dynamics.router import router as dynamics_router
@@ -23,6 +24,7 @@ app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.include_router(create_importer_router(recalculate_client, present_imported_snapshot), prefix="/api")
 app.include_router(dynamics_router, prefix="/api")
 app.include_router(calls_router, prefix="/api")
+app.include_router(call_lists_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")
 
 
