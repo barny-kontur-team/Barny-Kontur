@@ -77,7 +77,7 @@ export default function ClientCard({ client, user, save, take, claim, historySta
     .sort((a, b) => b.date.localeCompare(a.date) || Number(b.kind === 'call') - Number(a.kind === 'call'));
   return <div className="stack">
     <div className="row wrap"><strong>Тип клиента</strong><ClientTypes types={client.types} /></div>
-    <div className="row wrap badges">{client.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}<Badge>{client.stage}</Badge>{client.owner && client.stage !== stages[5] && <Badge tone="amber">{'В работе: ' + client.owner}</Badge>}</div>
+    <div className="row wrap badges">{client.tags.filter((tag) => tag !== client.stage).map((tag) => <Badge key={tag}>{tag}</Badge>)}<Badge>{client.stage}</Badge>{client.owner && client.stage !== stages[5] && <Badge tone="amber">{'В работе: ' + client.owner}</Badge>}</div>
     <div className="metrics compact">
       <Metric label="Не передано" value={documentCount(snapshot)} note={documentPercent(snapshot) + ' · ' + snapshot.trend} />
       <Metric label="Прошлый срез" value={documentCount(client.snapshots[1])} />

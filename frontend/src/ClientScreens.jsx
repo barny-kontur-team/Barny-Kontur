@@ -82,7 +82,12 @@ export function ClientList({ clients, open, onQueue, imported, clearImport }) {
       {filtered.map((client) => <tr key={client.id} onClick={() => open(client.id)} className="clickable">
         <td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
         <td><ClientTypes types={client.types} /></td>
-        <td>{client.stage}{client.tags.length > 0 && <div className="row wrap badges">{client.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</div>}</td>
+        <td>
+          {client.stage === 'Претензия' ? <span title="Клиент на этапе претензионной работы. Обзвон недоступен."><Badge>{client.stage}</Badge></span> : client.stage}
+          {client.tags.some((tag) => tag !== client.stage) && <div className="row wrap badges">
+            {client.tags.filter((tag) => tag !== client.stage).map((tag) => <Badge key={tag}>{tag}</Badge>)}
+          </div>}
+        </td>
         {displayed.map((key) => {
           const snapshot = snapshotFor(client, key);
           return <td key={key}>{snapshot ? <>
