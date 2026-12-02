@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Badge, Button, Field, Metric, Select, Table } from './ui';
+import { Badge, Button, ClientTypes, Field, Metric, Select, Table } from './ui';
 import { dateText, inspectRows } from './demo';
 
 const quarters = ['I', 'II', 'III', 'IV'];
@@ -49,7 +49,7 @@ function valueText(value) {
 
 function Changes({ changes, snapshots, done }) {
   const headers = ['Код КЦР', 'Клиент', snapshots ? 'Непереданные документы, было → стало' : 'Поля, было → стало'];
-  if (snapshots && done) headers.push('Новая динамика');
+  if (snapshots && done) headers.push('Тип клиента', 'Новая динамика');
   return <Table headers={headers} label="Изменения по клиентам">
     {changes.map((change) => <tr key={change.kcr_code}>
       <td>{change.kcr_code}</td>
@@ -59,10 +59,8 @@ function Changes({ changes, snapshots, done }) {
           {change.previous_snapshot_date && <div className="muted">Предыдущий срез {dateText(change.previous_snapshot_date)}</div>}</>
         : change.fields.map(({ field, before, after }) => before !== after &&
           <div key={field}><strong>{field}</strong>{' · '}{valueText(before)} → {valueText(after)}</div>)}</td>
-      {snapshots && done && <td>
-        <Badge>{change.dynamics_name}</Badge>
-        {change.category && change.category !== change.dynamics_name && <div className="muted">{change.category}</div>}
-      </td>}
+      {snapshots && done && <><td><ClientTypes types={change.client_types} /></td>
+        <td><Badge>{change.dynamics_name}</Badge></td></>}
     </tr>)}
   </Table>;
 }

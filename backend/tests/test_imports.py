@@ -1,4 +1,5 @@
 """API acceptance for preview, confirmation and per-client import results."""
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
@@ -10,9 +11,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from db import Base
+from dynamics.router import get_db as dynamics_db
 from importer.router import get_db
 from main import app
-from models import Client, DocumentSnapshot, ImportBatch
+from models import Client, DocumentSnapshot, ImportBatch, WorkCycle
 
 FIXTURES = Path(__file__).resolve().parents[2] / "data/test/h02"
 GOOD = FIXTURES / "01_Корректные_импорты"
@@ -32,11 +34,13 @@ def api():
             yield db
 
     app.dependency_overrides[get_db] = override
+    app.dependency_overrides[dynamics_db] = override
     try:
         with TestClient(app) as client:
             yield client, sessions
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(dynamics_db, None)
         engine.dispose()
 
 
@@ -225,3 +229,42 @@ def test_multisheet_file_requires_explicit_selection(api):
     selected = upload(client, "clients", buffer.getvalue(), sheet="Второй")
     assert selected.status_code == 200
     assert [row["kcr_code"] for row in selected.json()["changes"]] == ["1000002"]
+
+
+def test_imported_vip_and_calculated_types_coexist_with_snapshot_dynamics(api):
+    client, sessions = api
+    directory = xlsx(
+        (*CLIENT_HEADER, "Тип клиента", "Дата подключения"),
+        ("1000001", "0012345678", "Тест VIP", "VIP", "2026-04-01"),
+    )
+    assert upload(client, "clients", directory).status_code == 200
+    entry = client.get("/api/clients").json()["clients"][0]
+    assert entry["client_type"] == "VIP"
+    assert entry["client_types"] == ["VIP"]
+    assert entry["last"] is None
+
+    first = xlsx(SNAPSHOT_HEADER, ("1000001", 20, 10))
+    assert upload(client, "snapshots", first).status_code == 200
+    with sessions.begin() as db:
+        db.add(WorkCycle(client_id=entry["id"], stage="Первый звонок", started_at=datetime(2026, 4, 21)))
+
+    second = xlsx(SNAPSHOT_HEADER, ("1000001", 20, 4))
+    response = upload(client, "snapshots", second, day="2026-07-20", period="2026-Q2")
+    assert response.status_code == 200
+    result = response.json()["changes"][0]
+    assert result["client_types"] == ["VIP", "Новичок", "Хронический"]
+    assert result["dynamics_code"] == "DECREASING"
+
+    entry = client.get("/api/clients").json()["clients"][0]
+    assert entry["client_types"] == result["client_types"]
+    assert entry["last"]["dynamics_name"] == "Уменьшается"
+    assert entry["last"]["period"] == "2026-Q2"
+
+    zero = xlsx(SNAPSHOT_HEADER, ("1000001", None, 0))
+    assert upload(client, "snapshots", zero, day="2026-08-20", period="2026-Q2").status_code == 200
+    history = client.get(f'/api/clients/{entry["id"]}/dynamics').json()
+    assert history["client_types"] == ["VIP"]
+    latest = history["history"][-1]
+    assert latest["is_novice"] is True
+    assert latest["show_novice_badge"] is False
+    assert latest["dynamics_code"] == "ALL_TRANSFERRED"

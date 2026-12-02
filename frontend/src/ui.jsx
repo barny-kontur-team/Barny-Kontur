@@ -9,6 +9,12 @@ export function Badge({ children, tone }) {
   return <span className={`badge ${tone || tones[children] || 'blue'}`}>{children}</span>;
 }
 
+export function ClientTypes({ types = [] }) {
+  return types.length
+    ? <div className="row wrap badges">{types.map((type) => <Badge key={type}>{type}</Badge>)}</div>
+    : '—';
+}
+
 export function Metric({ label, value, note }) {
   return <div className="metric"><div className="muted">{label}</div><strong>{value}</strong>{note && <div className="muted">{note}</div>}</div>;
 }

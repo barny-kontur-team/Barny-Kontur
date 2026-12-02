@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from db import SessionLocal
 from models import Client, DocumentSnapshot, WorkCycle
 
-from .service import present
+from .service import client_types, present
 
 router = APIRouter(tags=["dynamics"])
 
@@ -98,7 +98,8 @@ def list_clients(db: Session = Depends(get_db)) -> dict:
 
     result = []
     for client in clients:
-        history = _history(client, by_client.get(client.id, []))
+        snapshots = by_client.get(client.id, [])
+        history = _history(client, snapshots)
         result.append({
             "id": client.id,
             "kcr_code": client.kcr_code,
@@ -106,6 +107,7 @@ def list_clients(db: Session = Depends(get_db)) -> dict:
             "kpp": client.kpp,
             "name": client.organization_name,
             "client_type": client.client_type,
+            "client_types": client_types(client, snapshots[-1] if snapshots else None),
             "connected_at": _iso(client.connection_date),
             "do_not_call": bool(client.is_do_not_work),
             "last_closed_stage": closed_stages.get(client.id),
@@ -130,6 +132,7 @@ def client_dynamics(client_id: int, db: Session = Depends(get_db)) -> dict:
     return {
         "client_id": client.id,
         "kcr_code": client.kcr_code,
+        "client_types": client_types(client, rows[-1] if rows else None),
         "first_appearance_date": _iso(client.first_appearance_date),
         "history": [present(snapshot) for snapshot in rows],
     }

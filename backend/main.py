@@ -8,7 +8,7 @@ from ai.router import router as ai_router
 from config import settings
 from db import check_db, init_db
 from dynamics.router import router as dynamics_router
-from dynamics.service import present, recalculate_client
+from dynamics.service import present_imported_snapshot, recalculate_client
 from importer.router import create_router as create_importer_router
 
 
@@ -20,7 +20,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
-app.include_router(create_importer_router(recalculate_client, present), prefix="/api")
+app.include_router(create_importer_router(recalculate_client, present_imported_snapshot), prefix="/api")
 app.include_router(dynamics_router, prefix="/api")
 app.include_router(calls_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")

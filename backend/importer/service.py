@@ -26,6 +26,7 @@ class PendingRow:
     change: dict
     record: Client | DocumentSnapshot
     updates: dict = field(default_factory=dict)
+    snapshot_client: Client | None = None
 
 
 @dataclass
@@ -165,7 +166,7 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
             client_id=client.id, reporting_period=period, snapshot_date=snapshot_date,
             total_documents=total, missing_documents=missing,
         )
-        plan.pending.append(PendingRow(change, snapshot))
+        plan.pending.append(PendingRow(change, snapshot, snapshot_client=client))
 
     if plan.conflict:
         plan.message = "Срез на эту дату уже сохранён. Проверьте период и дату."
@@ -196,8 +197,7 @@ def save_import(db: Session, plan: ImportPlan, *, kind: str, filename: str,
     if kind == "snapshots":
         for pending in plan.pending:
             recalculate(db, pending.record.client_id)
-            result = present_snapshot(pending.record)
-            pending.change.update({key: result[key] for key in ("dynamics_code", "dynamics_name", "category")})
+            pending.change.update(present_snapshot(pending.record, pending.snapshot_client))
             recalculated += 1
     else:
         for pending in plan.pending:
