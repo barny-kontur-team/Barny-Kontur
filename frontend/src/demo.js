@@ -2,15 +2,16 @@
 // здесь остались только общие списки и вычисления для интерфейса.
 export const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format();
 export const stages = ['Выявлены непереданные документы', 'Первый звонок', 'Ожидание срока', 'Повторная проверка', 'Претензия', 'Работа завершена'];
-// Категории приходят из API (модель Б), поэтому фильтр использует их названия.
+// Названия динамики и типов приходят из API.
 export const dynamics = ['Нет сравнения', 'Нет данных', 'Все переданы', 'Появился впервые', 'Уменьшается', 'Не меняется или растёт', 'Повторное появление'];
-export const clientTags = ['Новичок', 'Хронический', 'Не работать', 'Претензия'];
+export const clientTypes = ['VIP', 'Новичок', 'Хронический'];
+export const clientTags = ['Не работать', 'Претензия'];
 export const dateText = (date) => date ? date.slice(0, 10).split('-').reverse().join('.') : '—';
 export const dateStatus = (date) => !date ? '' : date < today ? 'Просрочен' : date === today ? 'Сегодня' : 'Не наступил';
 
 export function canCall(client, threshold = 5) {
   const { missing, total } = client.snapshots[0];
-  return total > 0 && missing > 0 && (client.tags.includes('Новичок') || missing / total * 100 >= threshold)
+  return total > 0 && missing > 0 && (client.types.includes('Новичок') || missing / total * 100 >= threshold)
     && !client.tags.some((tag) => tag === 'Не работать' || tag === 'Претензия')
     && client.stage !== stages[5] && (!client.due || client.due <= today);
 }
@@ -29,7 +30,7 @@ export function recommendation(client) {
 export const priorities = (clients) => clients.filter((client) => canCall(client)).sort((a, b) =>
   Number(Boolean(b.next || b.due) && (b.next || b.due) < today) -
   Number(Boolean(a.next || a.due) && (a.next || a.due) < today)
-  || Number(b.tags.includes('Хронический')) - Number(a.tags.includes('Хронический'))
+  || Number(b.types.includes('Хронический')) - Number(a.types.includes('Хронический'))
   || b.snapshots[0].missing - a.snapshots[0].missing);
 
 export function inspectRows([header = [], ...rows], clients) {

@@ -62,6 +62,6 @@
 }
 ```
 
-`history` отсортирована по дате (при равенстве — по `id`). Коды: `NO_COMPARISON`, `ALL_TRANSFERRED`, `FIRST_APPEARED`, `DECREASING`, `FLAT_OR_GROWING`, `REAPPEARED`. `is_novice` не зависит от числа документов; `show_novice_badge = is_novice AND missing_documents > 0`. `category` — вычисляемая по приоритету метка; отдельной колонкой в БД не хранится.
+`history` отсортирована по дате, при равенстве — по `id`. Коды динамики среза: `NO_COMPARISON`, `ALL_TRANSFERRED`, `FIRST_APPEARED`, `DECREASING`, `FLAT_OR_GROWING`, `REAPPEARED`. Поле `client_types` в списке и истории клиента содержит текущие метки клиента: «VIP», «Новичок» и «Хронический» в любых применимых сочетаниях. В отчёте импорта среза `changes[].client_types` содержит метки на дату загруженного среза. Метка «Новичок» отображается при `show_novice_badge = is_novice AND missing_documents > 0`. Поле `category` оставлено для совместимости. [ADR-0002](adr/0002-model-dannyh-b.md)
 
 В текущем коде для POST импорта и GET динамики **не подключена авторизация по ролям**. Не использовать эту документацию как подтверждение готовности механизма доступа.

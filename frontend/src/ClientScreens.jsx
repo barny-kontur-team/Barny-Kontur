@@ -1,21 +1,24 @@
 import { useState } from 'react';
-import { Badge, Button, Field, Metric, Panel, Select, Table } from './ui';
-import { canCall, clientTags, dateStatus, dateText, dynamics, priorities, recommendation, stages, today } from './demo';
+import { Badge, Button, ClientTypes, Field, Metric, Panel, Select, Table } from './ui';
+import { canCall, clientTags, clientTypes, dateStatus, dateText, dynamics, priorities, recommendation, stages, today } from './demo';
 
 function ClientLink({ client, open }) {
   return <button type="button" className="text-button" onClick={(event) => { event.stopPropagation(); open(client.id); }}>{client.name}</button>;
 }
 
-function matches(client, query, trend, tag) {
+function matches(client, { query = '', trend, type, tag }) {
   const needle = query.trim().toLowerCase();
   return (!needle || [client.name.toLowerCase(), client.id, client.inn].some((value) => value.includes(needle)))
-    && (!trend || trend === client.snapshots[0].trend) && (!tag || client.tags.includes(tag));
+    && (!trend || trend === client.snapshots[0].trend)
+    && (!type || client.types.includes(type))
+    && (!tag || client.tags.includes(tag));
 }
 
-function Filters({ query, setQuery, trend, setTrend, tag, setTag }) {
+function Filters({ query, setQuery, trend, setTrend, type, setType, tag, setTag }) {
   return <div className="row wrap">
     <input className="search" aria-label="Поиск клиентов" placeholder="Поиск по коду КЦР или ИНН" value={query} onChange={(event) => setQuery(event.target.value)} />
     <Select aria-label="Динамика" value={trend} onChange={setTrend} options={dynamics} empty="Динамика" />
+    <Select aria-label="Тип клиента" value={type} onChange={setType} options={clientTypes} empty="Тип клиента" />
     <Select aria-label="Метки" value={tag} onChange={setTag} options={clientTags} empty="Метки" />
   </div>;
 }
@@ -23,24 +26,30 @@ function Filters({ query, setQuery, trend, setTrend, tag, setTag }) {
 function useFilters() {
   const [query, setQuery] = useState('');
   const [trend, setTrend] = useState('');
+  const [type, setType] = useState('');
   const [tag, setTag] = useState('');
-  return { query, setQuery, trend, setTrend, tag, setTag };
+  return { query, setQuery, trend, setTrend, type, setType, tag, setTag };
 }
 
 export function ClientList({ clients, open, onQueue }) {
   const filters = useFilters();
-  const filtered = clients.filter((client) => matches(client, filters.query, filters.trend, filters.tag));
+  const filtered = clients.filter((client) => matches(client, filters));
   const inWork = clients.filter((client) => client.owner && client.stage !== stages[5]).length;
   const latest = clients.reduce((date, client) => client.snapshots[0].date > date ? client.snapshots[0].date : date, '');
   return <div className="stack">
     <div className="metrics compact"><Metric label="Всего клиентов" value={clients.length} /><Metric label="В работе" value={inWork} /><Metric label="Нет данных" value={clients.filter((client) => !client.snapshots[0].total).length} /></div>
     <div className="between wrap"><Filters {...filters} /><div className="row"><span className="badge blue">Срез · {dateText(latest)}</span><Button primary onClick={onQueue}>Сформировать список</Button></div></div>
-    <Table headers={['Код КЦР', 'Организация', 'Не передано / всего', 'Рабочий статус', 'Динамика и метки', 'Этап', 'Ответственный', 'Обещанный срок']} label="Клиенты" empty={!filtered.length}>
+    <Table headers={['Код КЦР', 'Организация', 'Не передано / всего', 'Рабочий статус', 'Тип клиента', 'Динамика', 'Этап', 'Ответственный', 'Обещанный срок']} label="Клиенты" empty={!filtered.length}>
       {filtered.map((client) => <tr key={client.id} onClick={() => open(client.id)} className="clickable">
         <td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
         <td>{client.snapshots[0].missing} / {client.snapshots[0].total}</td>
-        <td>{client.stage === stages[5] ? <Badge>Работа завершена</Badge> : client.owner ? <Badge>В работе</Badge> : '—'}</td>
-        <td><div className="row wrap badges"><Badge>{client.snapshots[0].trend}</Badge>{client.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</div></td>
+        <td><div className="row wrap badges">
+          {client.stage === stages[5] ? <Badge>Работа завершена</Badge> : client.owner && <Badge>В работе</Badge>}
+          {client.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}
+          {!client.owner && client.stage !== stages[5] && !client.tags.length && '—'}
+        </div></td>
+        <td><ClientTypes types={client.types} /></td>
+        <td><Badge>{client.snapshots[0].trend}</Badge></td>
         <td>{client.stage}</td><td>{client.owner || '—'}</td>
         <td className="nowrap">{dateText(client.due)}{client.due && <div className={dateStatus(client.due) === 'Просрочен' ? 'error-text' : 'muted'}>{dateStatus(client.due)}</div>}</td>
       </tr>)}
@@ -59,17 +68,18 @@ export function TodayScreen({ clients, user, open, take }) {
     'Сегодня': clients.filter((client) => taskDate(client) === today || !taskDate(client)),
     'Неделя': clients.filter((client) => taskDate(client) > today && taskDate(client) <= weekEnd),
   };
-  const shown = groups[tab].filter((client) => matches(client, filters.query, filters.trend, filters.tag));
+  const shown = groups[tab].filter((client) => matches(client, filters));
   return <div className="stack">
     <div className="metrics compact">{Object.entries(groups).map(([name, group]) => <Metric key={name} label={name} value={group.length} note={name === 'Сегодня' ? 'Задачи и клиенты без даты' : undefined} />)}</div>
     <div className="between wrap">
       <div className="tabs" aria-label="Период задач">{Object.keys(groups).map((name) => <Button key={name} aria-pressed={tab === name} primary={tab === name} onClick={() => setTab(name)}>{name} · {groups[name].length}</Button>)}</div>
       <Filters {...filters} />
     </div>
-    <Table headers={['Срок', 'Клиент', 'Что сделать', 'Этап', 'Ответственный', 'Действие']} label="Сегодня нужно" empty={!shown.length}>
+    <Table headers={['Срок', 'Клиент', 'Тип клиента', 'Динамика', 'Что сделать', 'Этап', 'Ответственный', 'Действие']} label="Сегодня нужно" empty={!shown.length}>
       {shown.map((client) => <tr key={client.id} onClick={() => open(client.id)} className="clickable">
         <td className="nowrap">{dateText(taskDate(client))}{taskDate(client) && <div className="muted">{client.next ? 'Контакт · демо' : 'Обещанный срок'}</div>}</td>
         <td><ClientLink client={client} open={open} /><div className="muted">{client.id}</div></td>
+        <td><ClientTypes types={client.types} /></td><td><Badge>{client.snapshots[0].trend}</Badge></td>
         <td>{recommendation(client)}</td><td>{client.stage}</td><td>{client.owner || 'Не назначен'}</td>
         <td>{client.ownerId && client.ownerId === user.id ? <Badge tone="green">В работе у вас</Badge> : client.owner ? <span className="muted">В работе у коллеги</span> :
           user.role === 'operator' && <Button primary disabled={!canCall(client)} onClick={(event) => { event.stopPropagation(); setPending(client); }}>Взять в работу</Button>}</td>
@@ -83,7 +93,7 @@ export function TodayScreen({ clients, user, open, take }) {
 }
 
 export function Queue({ clients, open, assign, operators = [] }) {
-  const defaults = { threshold: '5', trend: '', tag: '', stage: '', term: '' };
+  const defaults = { threshold: '5', trend: '', type: '', stage: '', term: '' };
   const [draft, setDraft] = useState(defaults);
   const [filters, setFilters] = useState(defaults);
   const [checked, setChecked] = useState([]);
@@ -91,7 +101,7 @@ export function Queue({ clients, open, assign, operators = [] }) {
   const [owner, setOwner] = useState(operators[0] || '');
   const [confirm, setConfirm] = useState(false);
   const visible = clients.filter((client) => canCall(client, Number(filters.threshold || 0))
-    && matches(client, '', filters.trend, filters.tag) && (!filters.stage || filters.stage === client.stage)
+    && matches(client, filters) && (!filters.stage || filters.stage === client.stage)
     && (!filters.term || filters.term === (dateStatus(client.due) || 'Срок не указан')));
   const selection = visible.filter((client) => checked.includes(client.id));
   const free = selection.filter((client) => !client.owner);
@@ -109,7 +119,7 @@ export function Queue({ clients, open, assign, operators = [] }) {
       <h2>Условия выборки</h2>
       <div className="filter-grid">
         <Field label="Доля непереданных, от %"><input type="number" min="0" max="100" value={draft.threshold} onChange={(event) => set('threshold', event.target.value)} /></Field>
-        <Field label="Метки"><Select value={draft.tag} onChange={(value) => set('tag', value)} options={clientTags.slice(0, 2)} empty="Все" /></Field>
+        <Field label="Тип клиента"><Select value={draft.type} onChange={(value) => set('type', value)} options={clientTypes} empty="Все типы" /></Field>
         <Field label="Этап"><Select value={draft.stage} onChange={(value) => set('stage', value)} options={stages} empty="Все этапы" /></Field>
         <Field label="Динамика"><Select value={draft.trend} onChange={(value) => set('trend', value)} options={dynamics} empty="Любая" /></Field>
         <Field label="Обещанный срок"><Select value={draft.term} onChange={(value) => set('term', value)} options={['Просрочен', 'Сегодня', 'Срок не указан']} empty="Любой" /></Field>
@@ -117,11 +127,12 @@ export function Queue({ clients, open, assign, operators = [] }) {
       <div className="row"><Button type="submit" primary>Применить фильтры</Button><Button onClick={() => { setDraft(defaults); setFilters(defaults); setChecked([]); }}>Сбросить</Button></div>
     </form>
     <div className="between wrap"><h2>Найдено: {visible.length}</h2><div className="row"><span className="badge blue">Выбрано: {selection.length}</span><Button primary disabled={!selection.length} onClick={() => { setConfirm(false); setPanel(true); }}>Добавить в обзвон</Button></div></div>
-    <Table headers={['Выбор', 'Код КЦР', 'Клиент', 'Доля', 'Динамика', 'Текущий этап', 'Ответственный']} label="Список на обзвон" empty={!visible.length}>
+    <Table headers={['Выбор', 'Код КЦР', 'Клиент', 'Доля', 'Тип клиента', 'Динамика', 'Текущий этап', 'Ответственный']} label="Список на обзвон" empty={!visible.length}>
       {visible.map((client) => <tr key={client.id}>
         <td><input aria-label={'Выбрать ' + client.name} type="checkbox" checked={checked.includes(client.id)} onChange={(event) => setChecked((ids) => event.target.checked ? [...ids, client.id] : ids.filter((id) => id !== client.id))} /></td>
         <td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
         <td>{(client.snapshots[0].missing / client.snapshots[0].total * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%</td>
+        <td><ClientTypes types={client.types} /></td>
         <td><Badge>{client.snapshots[0].trend}</Badge></td><td>{client.stage}</td><td>{client.owner || '—'}</td>
       </tr>)}
     </Table>

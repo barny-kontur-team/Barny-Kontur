@@ -40,18 +40,18 @@ function toCall(call) {
 
 function toClient(item, work, previous) {
   const history = (item.history || []).map((snapshot) => ({
+    id: snapshot.snapshot_id,
     date: snapshot.date,
+    period: snapshot.period,
     missing: snapshot.missing,
     total: snapshot.total ?? 0,
-    trend: snapshot.category === 'Нет данных' ? snapshot.category : snapshot.dynamics_name || snapshot.category,
+    trend: snapshot.dynamics_name || 'Нет данных',
   }));
   const snapshots = history.length
     ? [...history].reverse()
     : [{ date: '', missing: 0, total: 0, trend: 'Нет данных' }];
   const last = item.last;
   const tags = [];
-  if (last?.is_chronic) tags.push('Хронический');
-  if (last?.is_novice && last.missing > 0) tags.push('Новичок');
   if (item.do_not_call) tags.push('Не работать');
   if ((work?.stage || '') === 'Претензия') tags.push('Претензия');
   const lastCall = work?.last_call;
@@ -63,6 +63,7 @@ function toClient(item, work, previous) {
     owner: work?.operator_name || '',
     ownerId: work?.operator_id || null,
     stage: work?.stage || item.last_closed_stage || stages[0],
+    types: item.client_types || [],
     tags,
     due: lastCall?.promised_date || '',
     next: previous?.next || '',

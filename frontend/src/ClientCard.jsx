@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Button, Field, Metric, Panel, Select } from './ui';
+import { Badge, Button, ClientTypes, Field, Metric, Panel, Select } from './ui';
 import { canCall, dateStatus, dateText, recommendation, stages, today } from './demo';
 
 function CallForm({ client, close, onSave }) {
@@ -78,6 +78,7 @@ export default function ClientCard({ client, user, save, assign, take, claim, hi
     ...client.calls.map((item) => ({ ...item, kind: 'call' }))]
     .sort((a, b) => b.date.localeCompare(a.date) || Number(b.kind === 'call') - Number(a.kind === 'call'));
   return <div className="stack">
+    <div className="row wrap"><strong>Тип клиента</strong><ClientTypes types={client.types} /></div>
     <div className="row wrap badges">{client.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}<Badge>{client.stage}</Badge>{client.owner && client.stage !== stages[5] && <Badge tone="amber">{'В работе: ' + client.owner}</Badge>}</div>
     <div className="metrics compact">
       <Metric label="Не передано" value={snapshot.missing + ' из ' + snapshot.total} note={snapshot.trend} />
@@ -91,8 +92,8 @@ export default function ClientCard({ client, user, save, assign, take, claim, hi
         <section className="card"><h2>История клиента</h2>
           {historyState?.loading && <p>Обновляем историю звонков…</p>}
           {historyState?.error && <div className="notice red" role="alert">{historyState.error} <Button onClick={retryHistory}>Повторить</Button></div>}
-          <ul className="timeline">{events.map((event) => <li key={event.id || 'snapshot-' + event.date}>
-            <strong>{dateText(event.date)}{event.time && ' · ' + event.time} · {event.kind === 'call' ? 'Звонок' : 'Срез'}</strong>
+          <ul className="timeline">{events.map((event) => <li key={event.kind + '-' + (event.id ?? event.date)}>
+            <strong>{dateText(event.date)}{event.time && ' · ' + event.time} · {event.kind === 'call' ? 'Звонок' : 'Срез'}{event.period && ' · ' + event.period}</strong>
             {event.kind === 'call' ? <><p>{event.result} · {event.author}</p>{event.agreement && <p>{event.agreement}</p>}{event.comment && <p>{event.comment}</p>}<p>Обещанный срок: {dateText(event.due)}</p></> :
               <p>{event.missing} из {event.total} не передано · {event.trend}</p>}
           </li>)}</ul>
