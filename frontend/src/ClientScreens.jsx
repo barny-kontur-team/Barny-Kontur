@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { availablePeriods, documentCount, documentPercent, periodKey, periodLabel } from './periods';
 import { api } from './api';
-import { Badge, Button, ClientTypes, Field, Metric, Panel, Select, Table } from './ui';
+import { Badge, Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel, Table } from './ui';
 import { canCall, clientTags, clientTypes, dateStatus, dateText, dynamics, priorities, recommendation, stages, today } from './demo';
 
 function ClientLink({ client, open }) {
@@ -17,11 +17,12 @@ function matches(client, { query = '', trend, type, tag }, snapshot = client.sna
 }
 
 function Filters({ query, setQuery, trend, setTrend, type, setType, tag, setTag, showTags = true }) {
-  return <div className="row wrap">
+  return <div className="row wrap client-filters">
     <input className="search" aria-label="Поиск клиентов" placeholder="Поиск по коду КЦР или ИНН" value={query} onChange={(event) => setQuery(event.target.value)} />
     <Select aria-label="Динамика" value={trend} onChange={setTrend} options={dynamics} empty="Динамика" />
     <Select aria-label="Тип клиента" value={type} onChange={setType} options={clientTypes} empty="Тип клиента" />
-    {showTags && <Select aria-label="Метки" value={tag} onChange={setTag} options={clientTags} empty="Метки" />}
+    {showTags && <Select aria-label="Ограничения обзвона" value={tag} onChange={setTag} options={clientTags} empty="Ограничения обзвона"
+      formatOption={(option) => option === "Не работать" ? "Запрет из справочника" : stageLabel(option)} />}
   </div>;
 }
 
@@ -78,16 +79,12 @@ export function ClientList({ clients, open, onQueue, imported, clearImport }) {
       <Button primary onClick={() => onQueue(period)}>Сформировать список</Button>
     </div>
     <div className="between wrap"><Filters {...filters} /><span>Найдено: {filtered.length}</span></div>
-    <Table key={period + year + filterKey(filters)} pageSize={50} headers={['Код КЦР', 'Организация', 'Тип клиента', 'Этап', ...displayed.map(periodLabel)]} label="Клиенты" empty={!filtered.length}>
+    <Table key={period + year + filterKey(filters)} pageSize={50} headers={['Код КЦР', 'Организация', 'Тип клиента', 'Этап работы', 'Ограничение обзвона', ...displayed.map(periodLabel)]} label="Клиенты" empty={!filtered.length}>
       {filtered.map((client) => <tr key={client.id} onClick={() => open(client.id)} className="clickable">
         <td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
         <td><ClientTypes types={client.types} /></td>
-        <td>
-          {client.stage === 'Претензия' ? <span title="Клиент на этапе претензионной работы. Обзвон недоступен."><Badge>{client.stage}</Badge></span> : client.stage}
-          {client.tags.some((tag) => tag !== client.stage) && <div className="row wrap badges">
-            {client.tags.filter((tag) => tag !== client.stage).map((tag) => <Badge key={tag}>{tag}</Badge>)}
-          </div>}
-        </td>
+        <td>{stageLabel(client.stage)}</td>
+        <td><CallRestriction tags={client.tags} /></td>
         {displayed.map((key) => {
           const snapshot = snapshotFor(client, key);
           return <td key={key}>{snapshot ? <>
@@ -145,13 +142,13 @@ export function TodayScreen({ clients, callList, user, open, take, refresh }) {
           {name} · {name === 'Все' ? filtered.length : filtered.filter((client) => ownership(client, user) === name).length}
         </Button>)}</div>
       <Filters {...filters} />
-      <Table key={tab + callList.id + filterKey(filters)} pageSize={50} headers={['Клиент', 'Непереданные документы', 'Тип клиента', 'Динамика', 'Этап', 'Ответственный', 'Обещанный срок', 'Действие']}
+      <Table key={tab + callList.id + filterKey(filters)} pageSize={50} headers={['Клиент', 'Непереданные документы', 'Тип клиента', 'Динамика', 'Этап работы', 'Ограничение обзвона', 'Ответственный', 'Обещанный срок', 'Действие']}
         label="Клиенты в работе" empty={!shown.length}>
         {shown.map((client) => <tr key={client.id} onClick={() => open(client.id)} className="clickable">
           <td><ClientLink client={client} open={open} /><div className="muted">{client.id}</div></td>
           <td>{documentCount(client.workSnapshot)} · {documentPercent(client.workSnapshot)}</td>
           <td><ClientTypes types={client.types} /></td><td><Badge>{client.workSnapshot?.trend || 'Нет данных'}</Badge></td>
-          <td>{client.stage}</td><td>{client.owner || 'Свободен'}</td>
+          <td>{stageLabel(client.stage)}</td><td><CallRestriction tags={client.tags} /></td><td>{client.owner || 'Свободен'}</td>
           <td className="nowrap">{dateText(client.due)}{client.due && <div className="muted">{dateStatus(client.due)}</div>}</td>
           <td>{client.ownerId === user.id ? <Badge tone="green">В работе у вас</Badge> :
             <Button primary={!client.ownerId} disabled={!canCall(client, 0)} onClick={(event) => {
@@ -255,7 +252,7 @@ export function Queue({ clients, open, period, setPeriod, onPublish, refresh }) 
         </select></Field>
         <Field label="Доля непереданных, от %"><input type="number" min="0" max="100" step="any"
           value={threshold} onChange={(event) => changeFilter(setThreshold)(event.target.value)} /></Field>
-        <Field label="Этап"><Select value={stage} onChange={changeFilter(setStage)} options={stages} empty="Все этапы" /></Field>
+        <Field label="Этап"><Select value={stage} onChange={changeFilter(setStage)} options={stages} empty="Все этапы" formatOption={stageLabel} /></Field>
       </div>
       <Filters {...filterProps} showTags={false} />
     </section>
@@ -266,7 +263,7 @@ export function Queue({ clients, open, period, setPeriod, onPublish, refresh }) 
         {allSelected ? 'Снять выбор' : 'Выбрать всех по фильтрам'}</Button>
         <Button primary disabled={!selected.length || Number(threshold) < 0 || Number(threshold) > 100} onClick={previewSelection}>Предпросмотр списка</Button></div>
     </div>
-    <Table key={JSON.stringify([selectedPeriod, threshold, stage, filterKey(filters)])} pageSize={50} headers={['Выбор', 'Код КЦР', 'Клиент', 'Непереданные документы', 'Тип клиента', 'Динамика', 'Этап']}
+    <Table key={JSON.stringify([selectedPeriod, threshold, stage, filterKey(filters)])} pageSize={50} headers={['Выбор', 'Код КЦР', 'Клиент', 'Непереданные документы', 'Тип клиента', 'Динамика', 'Этап работы']}
       label="Список на обзвон" empty={!visible.length}>
       {visible.map((client) => {
         const snapshot = client.periods[selectedPeriod];
@@ -279,7 +276,7 @@ export function Queue({ clients, open, period, setPeriod, onPublish, refresh }) 
           })} /></td>
           <td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
           <td>{documentCount(snapshot)} · {documentPercent(snapshot)}<div className="muted">{dateText(snapshot.date)}</div></td>
-          <td><ClientTypes types={client.types} /></td><td><Badge>{snapshot.trend}</Badge></td><td>{client.stage}</td>
+          <td><ClientTypes types={client.types} /></td><td><Badge>{snapshot.trend}</Badge></td><td>{stageLabel(client.stage)}</td>
         </tr>;
       })}
     </Table>

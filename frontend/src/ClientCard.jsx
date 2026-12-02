@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { TakeDialog } from './ClientScreens';
 import { documentCount, documentPercent } from './periods';
-import { Badge, Button, ClientTypes, Field, Metric, Panel, Select } from './ui';
+import { Badge, Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel } from './ui';
 import { canCall, dateStatus, dateText, recommendation, stages, today } from './demo';
 
 function CallForm({ client, close, onSave }) {
@@ -35,7 +35,7 @@ function CallForm({ client, close, onSave }) {
       <Field label="Договорённость"><input value={form.agreement} onChange={(event) => set('agreement', event.target.value)} /></Field>
       <h3>Договорённость о документах</h3>
       <Field label="Обещанный срок *" error={errors.due}><input aria-invalid={!!errors.due} required type="date" value={form.due} onChange={(event) => set('due', event.target.value)} /></Field>
-      <Field label="Следующий этап"><Select value={form.stage} onChange={(value) => set('stage', value)} options={stages} /></Field>
+      <Field label="Следующий этап"><Select value={form.stage} onChange={(value) => set('stage', value)} options={stages} formatOption={stageLabel} /></Field>
       <label className="switch"><input type="checkbox" checked={form.backdated} onChange={(event) => {
         set('backdated', event.target.checked);
         if (!event.target.checked) setErrors((previous) => ({ ...previous, date: undefined }));
@@ -76,8 +76,12 @@ export default function ClientCard({ client, user, save, take, claim, historySta
     ...client.calls.map((item) => ({ ...item, kind: 'call' }))]
     .sort((a, b) => b.date.localeCompare(a.date) || Number(b.kind === 'call') - Number(a.kind === 'call'));
   return <div className="stack">
-    <div className="row wrap"><strong>Тип клиента</strong><ClientTypes types={client.types} /></div>
-    <div className="row wrap badges">{client.tags.filter((tag) => tag !== client.stage).map((tag) => <Badge key={tag}>{tag}</Badge>)}<Badge>{client.stage}</Badge>{client.owner && client.stage !== stages[5] && <Badge tone="amber">{'В работе: ' + client.owner}</Badge>}</div>
+    <dl className="card client-overview">
+      <div><dt className="muted">Тип клиента</dt><dd><ClientTypes types={client.types} /></dd></div>
+      <div><dt className="muted">Этап работы</dt><dd>{stageLabel(client.stage)}</dd></div>
+      <div><dt className="muted">Ответственный</dt><dd>{client.owner || 'Не назначен'}</dd></div>
+      <div><dt className="muted">Ограничение обзвона</dt><dd><CallRestriction tags={client.tags} /></dd></div>
+    </dl>
     <div className="metrics compact">
       <Metric label="Не передано" value={documentCount(snapshot)} note={documentPercent(snapshot) + ' · ' + snapshot.trend} />
       <Metric label="Прошлый срез" value={documentCount(client.snapshots[1])} />

@@ -9,6 +9,22 @@ export function Badge({ children, tone }) {
   return <span className={`badge ${tone || tones[children] || 'blue'}`}>{children}</span>;
 }
 
+const stageLabels = {
+  'Выявлены непереданные документы': 'Ожидает начала работы',
+  'Повторная проверка': 'Проверка по новому срезу',
+  'Претензия': 'Претензионная работа',
+};
+
+export function stageLabel(stage) {
+  return stageLabels[stage] || stage;
+}
+
+export function CallRestriction({ tags }) {
+  if (tags.includes('Не работать')) return <Badge tone="red">Запрет из справочника</Badge>;
+  if (tags.includes('Претензия')) return <Badge tone="red">Обзвон приостановлен</Badge>;
+  return <span className="muted" aria-label="Нет отметки об ограничении">—</span>;
+}
+
 export function ClientTypes({ types = [] }) {
   // Saved import reports created before the rule change can contain both types.
   const visible = types.includes('Новичок') ? types.filter((type) => type !== 'Хронический') : types;
@@ -25,9 +41,9 @@ export function Field({ label, children, error }) {
   return <label className={`field ${error ? 'invalid' : ''}`}><span>{label}</span>{children}{error && <small role="alert">{error}</small>}</label>;
 }
 
-export function Select({ value, onChange, options, empty, ...props }) {
+export function Select({ value, onChange, options, empty, formatOption = (option) => option, ...props }) {
   return <select value={value} onChange={(event) => onChange(event.target.value)} {...props}>
-    {empty && <option value="">{empty}</option>}{options.map((option) => <option key={option}>{option}</option>)}
+    {empty && <option value="">{empty}</option>}{options.map((option) => <option key={option} value={option}>{formatOption(option)}</option>)}
   </select>;
 }
 
