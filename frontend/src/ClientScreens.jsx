@@ -314,16 +314,19 @@ export function Assistant({ clients, open }) {
   const [expanded, setExpanded] = useState(false);
   const ranked = priorities(clients);
   const question = asked.toLowerCase();
-  const matching = clients.find((client) => {
-    const nameFragment = client.name.toLowerCase().split('«')[1]?.split('-')[0].trim();
-    return question.includes(client.id.toLowerCase())
-      || (client.inn && question.includes(client.inn))
-      || (nameFragment && question.includes(nameFragment));
-  });
-  const overdue = ranked.filter((client) => client.due && client.due < today);
+  const asksAboutOverdue = /просроч/i.test(asked);
   const asksForPriority = /приоритет|обзвон|первым/i.test(asked);
+  let matching = clients.find((client) => question.includes(client.id.toLowerCase())
+    || (client.inn && question.includes(client.inn)));
+  if (!matching && !asksAboutOverdue && !asksForPriority) {
+    matching = clients.find((client) => {
+      const nameFragment = client.name.toLowerCase().split('«')[1]?.split('-')[0].trim();
+      return nameFragment && question.includes(nameFragment);
+    });
+  }
+  const overdue = ranked.filter((client) => client.due && client.due < today);
   function ask(value) { if (value.trim()) { setAsked(value.trim()); setQuery(''); } }
-  const answer = matching ? recommendation(matching) : /просроч/i.test(asked) ? 'Клиентов с просроченным контактом в списке приоритетов: ' + overdue.length + '.' :
+  const answer = matching ? recommendation(matching) : asksAboutOverdue ? 'Клиентов с просроченным контактом в списке приоритетов: ' + overdue.length + '.' :
     asksForPriority ? 'Подходящих клиентов: ' + ranked.length + '. В начале списка — просроченные контакты, затем хронические случаи.' : 'Для ответа укажите код КЦР, ИНН или спросите о приоритетах и просроченных контактах.';
   return <div className="split">
     <section className="card stack">
