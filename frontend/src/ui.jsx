@@ -10,8 +10,10 @@ export function Badge({ children, tone }) {
 }
 
 export function ClientTypes({ types = [] }) {
-  return types.length
-    ? <div className="row wrap badges">{types.map((type) => <Badge key={type}>{type}</Badge>)}</div>
+  // Saved import reports created before the rule change can contain both types.
+  const visible = types.includes('Новичок') ? types.filter((type) => type !== 'Хронический') : types;
+  return visible.length
+    ? <div className="row wrap badges">{visible.map((type) => <Badge key={type}>{type}</Badge>)}</div>
     : '—';
 }
 

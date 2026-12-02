@@ -254,7 +254,9 @@ class FeatureCalculator:
                 client.connect_date
                 and client.connect_date > months_before(raw.slice_date, NOVICE_MONTHS)
             )
-            is_chronic = self._chronic(raw.code, raw.period, not_now, seen, stage=raw.stage)
+            is_chronic = not is_novice and self._chronic(
+                raw.code, raw.period, not_now, seen, stage=raw.stage,
+            )
 
             row = SliceRow(
                 slice_id=raw.slice_id, period=raw.period, slice_date=raw.slice_date,

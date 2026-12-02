@@ -254,13 +254,18 @@ def test_imported_vip_and_calculated_types_coexist_with_snapshot_dynamics(api):
     response = upload(client, "snapshots", second, day="2026-07-20", period="2026-Q2")
     assert response.status_code == 200
     result = response.json()["changes"][0]
-    assert result["client_types"] == ["VIP", "Новичок", "Хронический"]
+    assert result["client_types"] == ["VIP", "Новичок"]
+    with sessions.begin() as db:
+        stored = db.get(DocumentSnapshot, result["snapshot_id"])
+        assert stored.is_novice is True and stored.is_chronic is False
+        stored.is_chronic = True  # legacy snapshot persisted before the rule change
     assert result["dynamics_code"] == "DECREASING"
 
     entry = client.get("/api/clients").json()["clients"][0]
     assert entry["client_types"] == result["client_types"]
     assert entry["last"]["dynamics_name"] == "Уменьшается"
     assert entry["last"]["period"] == "2026-Q2"
+    assert entry["last"]["is_chronic"] is False
 
     zero = xlsx(SNAPSHOT_HEADER, ("1000001", None, 0))
     assert upload(client, "snapshots", zero, day="2026-08-20", period="2026-Q2").status_code == 200

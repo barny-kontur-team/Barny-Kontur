@@ -40,6 +40,11 @@ def show_novice_badge(snapshot: DocumentSnapshot) -> bool:
     return bool(snapshot.is_novice and snapshot.missing_documents > 0)
 
 
+def _effective_chronic(snapshot: DocumentSnapshot) -> bool:
+    # Old snapshots may still have both flags stored.
+    return bool(snapshot.is_chronic and not snapshot.is_novice)
+
+
 def client_types(client: DbClient, snapshot: DocumentSnapshot | None) -> list[str]:
     types = []
     if (client.client_type or "").strip().casefold() == "vip":
@@ -47,7 +52,7 @@ def client_types(client: DbClient, snapshot: DocumentSnapshot | None) -> list[st
     if snapshot is not None:
         if show_novice_badge(snapshot):
             types.append(NOVICE)
-        if snapshot.is_chronic:
+        elif _effective_chronic(snapshot):
             types.append(CHRONIC)
     return types
 
@@ -55,10 +60,11 @@ def client_types(client: DbClient, snapshot: DocumentSnapshot | None) -> list[st
 def present(s: DocumentSnapshot) -> dict:
     name = TO_NAME.get(s.dynamics_code, NO_PREVIOUS)
     novice_badge = show_novice_badge(s)
+    chronic = _effective_chronic(s)
     # Legacy category for consumers of the original H-02 response.
     if s.dynamics_code == "NO_COMPARISON": category = "Нет сравнения"
     elif s.missing_percent is None: category = "Нет данных"
-    elif s.is_chronic: category = CHRONIC
+    elif chronic: category = CHRONIC
     elif novice_badge: category = NOVICE
     else: category = name
     return {
@@ -66,7 +72,7 @@ def present(s: DocumentSnapshot) -> dict:
         "snapshot_date": s.snapshot_date.isoformat(), "total_documents": s.total_documents,
         "missing_documents": s.missing_documents, "missing_percent": s.missing_percent,
         "dynamics_code": s.dynamics_code, "dynamics_name": name, "is_novice": s.is_novice,
-        "show_novice_badge": novice_badge, "is_chronic": s.is_chronic, "category": category,
+        "show_novice_badge": novice_badge, "is_chronic": chronic, "category": category,
     }
 
 
