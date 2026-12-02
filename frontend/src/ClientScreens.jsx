@@ -313,7 +313,13 @@ export function Assistant({ clients, open }) {
   const [asked, setAsked] = useState('Составь приоритетный список на сегодня');
   const [expanded, setExpanded] = useState(false);
   const ranked = priorities(clients);
-  const matching = clients.find((client) => asked.includes(client.id) || asked.includes(client.inn) || asked.toLowerCase().includes(client.name.toLowerCase().split('«')[1]?.split('-')[0]));
+  const question = asked.toLowerCase();
+  const matching = clients.find((client) => {
+    const nameFragment = client.name.toLowerCase().split('«')[1]?.split('-')[0].trim();
+    return question.includes(client.id.toLowerCase())
+      || (client.inn && question.includes(client.inn))
+      || (nameFragment && question.includes(nameFragment));
+  });
   const overdue = ranked.filter((client) => client.due && client.due < today);
   const asksForPriority = /приоритет|обзвон|первым/i.test(asked);
   function ask(value) { if (value.trim()) { setAsked(value.trim()); setQuery(''); } }
