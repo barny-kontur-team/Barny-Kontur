@@ -30,8 +30,8 @@ export function recommendation(client) {
 }
 
 export const priorities = (clients) => clients.filter((client) => canCall(client)).sort((a, b) =>
-  Number(Booleanb.due && b.due < today) -
-  Number(Booleana.due && a.due < today)
+  Number(Boolean(b.due) && b.due < today) -
+  Number(Boolean(a.due) && a.due < today)
   || Number(b.types.includes('Хронический')) - Number(a.types.includes('Хронический'))
   || b.snapshots[0].missing - a.snapshots[0].missing);
 
