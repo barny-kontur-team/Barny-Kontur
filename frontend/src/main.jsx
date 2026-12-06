@@ -1,26 +1,28 @@
 import { createRoot } from 'react-dom/client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import '@fontsource-variable/inter';
 import './styles.css';
-import { Badge, Button, Field, Panel, Select } from './ui';
+import { Badge, Button, Field, Panel } from './ui';
 import { Assistant, ClientList, Queue, TodayScreen } from './ClientScreens';
 import ClientCard from './ClientCard';
 import ImportScreen from './ImportScreen';
 import { api } from './api';
-import { dateText, stages, today } from './demo';
+import { stages } from './demo';
+import { periodKey } from './periods';
 
 const password = 'demo1234';
 const roleLabel = { ADMIN: 'Администратор', OPERATOR: 'Оператор' };
 const menus = [
   ['clients', 'Клиенты'],
-  ['today', 'Сегодня нужно'],
   ['queue', 'Список на обзвон'],
+  ['today', 'Клиенты в работе'],
   ['imports', 'Загрузки'],
   ['assistant', 'ИИ-помощник'],
 ];
 const subtitles = {
-  clients: 'Текущий срез, этапы работы и ответственные',
-  queue: 'Подберите клиентов и распределите список между операторами',
+  clients: 'Непереданные документы по отчётным периодам',
+  queue: 'Подготовьте общий список для операторов',
+  today: 'Текущий список, переданный администратором',
   imports: 'Проверка Excel и история загрузок',
   assistant: 'Сводки и приоритеты по данным сервиса',
 };
@@ -38,23 +40,29 @@ function toCall(call) {
   };
 }
 
-function toClient(item, work, previous) {
+function toClient(item, work, previous, workSnapshotId) {
   const history = (item.history || []).map((snapshot) => ({
     id: snapshot.snapshot_id,
     date: snapshot.date,
     period: snapshot.period,
     missing: snapshot.missing,
-    total: snapshot.total ?? 0,
+    total: snapshot.total,
+    percent: snapshot.percent,
+    novice: snapshot.is_novice,
     trend: snapshot.dynamics_name || 'Нет данных',
   }));
   const snapshots = history.length
     ? [...history].reverse()
     : [{ date: '', missing: 0, total: 0, trend: 'Нет данных' }];
-  const last = item.last;
+  const periods = {};
+  for (const snapshot of snapshots) {
+    const key = periodKey(snapshot.period);
+    if (key && !periods[key]) periods[key] = snapshot;
+  }
   const tags = [];
   if (item.do_not_call) tags.push('Не работать');
   if ((work?.stage || '') === 'Претензия') tags.push('Претензия');
-  const lastCall = work?.last_call;
+  const lastCall = item.last_call;
   return {
     dbId: item.id,
     id: item.kcr_code,
@@ -66,10 +74,10 @@ function toClient(item, work, previous) {
     types: item.client_types || [],
     tags,
     due: lastCall?.promised_date || '',
-    next: previous?.next || '',
-    queued: (Boolean(last?.in_pool) || Boolean(work?.operator_id)) && !item.do_not_call
-      && (work?.stage || item.last_closed_stage) !== stages[5],
+    lastCallDate: lastCall?.date || '',
+    workSnapshot: snapshots.find((snapshot) => snapshot.id === workSnapshotId),
     snapshots,
+    periods,
     calls: previous?.calls || [],
     claims: previous?.claims ?? (item.client_type === 'Демо H-08' && item.kcr_code === '1000005'
       ? [{ number: 'П-014', date: '2026-09-25', status: 'Получена клиентом', sanction: '' }] : []),
@@ -79,11 +87,9 @@ function toClient(item, work, previous) {
 function Login({ onLogin, users, bootError, retry }) {
   const [login, setLogin] = useState('');
   const [secret, setSecret] = useState('');
-  const [role, setRole] = useState('admin');
+  const [demoLogin, setDemoLogin] = useState('');
   const [error, setError] = useState('');
-  const admin = users.find((user) => user.role === 'ADMIN') || users[0];
-  const operator = users.find((user) => user.role === 'OPERATOR');
-  const account = role === 'admin' ? admin : operator;
+  const account = users.find((item) => item.login === demoLogin) || users[0];
 
   function submit(event) {
     event.preventDefault();
@@ -115,7 +121,11 @@ function Login({ onLogin, users, bootError, retry }) {
         <Field label="Пароль" error={error}><input type="password" autoComplete="current-password" value={secret} onChange={(event) => { setSecret(event.target.value); setError(''); }} required /></Field>
         <Button type="submit" primary disabled={!users.length}>Войти</Button>
         <div className="inset stack">
-          <Field label="Демонстрационная роль"><Select options={['Администратор', 'Оператор']} value={role === 'admin' ? 'Администратор' : 'Оператор'} onChange={(label) => setRole(label === 'Оператор' ? 'operator' : 'admin')} /></Field>
+          <Field label="Демонстрационная учётная запись">
+            <select value={account?.login || ''} onChange={(event) => setDemoLogin(event.target.value)} disabled={!users.length}>
+              {users.map((item) => <option key={item.id} value={item.login}>{item.full_name} · {roleLabel[item.role]}</option>)}
+            </select>
+          </Field>
           <p>{account ? account.login : 'пользователи не загружены'} · пароль {password}</p>
           <Button disabled={!account} onClick={() => { if (account) { setLogin(account.login); setSecret(password); setError(''); } }}>Подставить демоданные</Button>
         </div>
@@ -128,13 +138,15 @@ function App() {
   const [user, setUser] = useState(null);
   const [users, setUsers] = useState([]);
   const [bootError, setBootError] = useState('');
-  const [data, setData] = useState({ clients: [], batches: [] });
+  const [data, setData] = useState({ clients: [], callList: null });
   const [loading, setLoading] = useState(false);
   const [dataError, setDataError] = useState('');
   const [page, setPage] = useState('clients');
   const [clientId, setClientId] = useState('');
+  const [imported, setImported] = useState(null);
+  const [queuePeriod, setQueuePeriod] = useState('');
   const [back, setBack] = useState('clients');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(null);
   const [help, setHelp] = useState(false);
   const [historyState, setHistoryState] = useState({});
 
@@ -144,34 +156,42 @@ function App() {
   }, []);
   useEffect(loadUsers, [loadUsers]);
 
+  const requestId = useRef(0);
   const refresh = useCallback(async () => {
+    if (!user) return;
+    const id = ++requestId.current;
     setLoading(true);
     try {
-      const [clientsResponse, workResponse] = await Promise.all([api.clients(), api.work()]);
+      const admin = user.role === 'admin';
+      const callList = admin ? null : (await api.currentCallList()).list;
+      const [clientsResponse, workResponse] = admin || callList
+        ? await Promise.all([api.clients(callList?.id), api.work(callList?.id)])
+        : [{ clients: [] }, { work: [] }];
+      if (requestId.current !== id) return;
       const work = new Map(workResponse.work.map((item) => [item.client_id, item]));
-      setData((previous) => ({
-        batches: previous.batches,
-        clients: clientsResponse.clients.map((item) => toClient(
-          item,
-          work.get(item.id),
-          previous.clients.find((client) => client.dbId === item.id),
-        )),
-      }));
+      const members = new Map(callList?.members.map((entry) => [entry.client_id, entry.snapshot_id]));
+      setData((previous) => {
+        const cache = new Map(previous.clients.map((client) => [client.dbId, client]));
+        return { callList, clients: clientsResponse.clients.map((item) =>
+          toClient(item, work.get(item.id), cache.get(item.id), members.get(item.id))) };
+      });
       setDataError('');
     } catch (error) {
-      setDataError(error.message);
+      if (requestId.current === id) setDataError(error.message);
     } finally {
-      setLoading(false);
+      if (requestId.current === id) setLoading(false);
     }
-  }, []);
+  }, [user]);
 
-  useEffect(() => { if (user) refresh(); }, [user, refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
   useEffect(() => {
     if (!notice) return;
-    const timeout = setTimeout(() => setNotice(''), 4500);
+    const timeout = setTimeout(() => setNotice(null), 4500);
     return () => clearTimeout(timeout);
   }, [notice]);
+
+  const notify = (message, error = false) => setNotice({ message, error });
 
   const nav = (next) => { setPage(next); window.scrollTo(0, 0); };
 
@@ -179,7 +199,7 @@ function App() {
     if (!dbId) return;
     setHistoryState((previous) => ({ ...previous, [dbId]: { loading: true } }));
     try {
-      const response = await api.calls(dbId);
+      const response = await api.calls(dbId, data.callList?.id);
       setData((previous) => ({
         ...previous,
         clients: previous.clients.map((client) => client.dbId === dbId
@@ -189,6 +209,7 @@ function App() {
       setHistoryState((previous) => ({ ...previous, [dbId]: {} }));
     } catch (error) {
       setHistoryState((previous) => ({ ...previous, [dbId]: { error: error.message } }));
+      if (error.status === 409) void refresh();
     }
   };
 
@@ -202,9 +223,7 @@ function App() {
   }
 
   const admin = user.role === 'admin';
-  const operatorNames = users.filter((item) => item.role === 'OPERATOR').map((item) => item.full_name);
-  const pooled = data.clients.filter((client) => client.queued);
-  const client = (admin ? data.clients : pooled).find((item) => item.id === clientId);
+  const client = data.clients.find((item) => item.id === clientId);
 
   const open = (id) => {
     const target = data.clients.find((item) => item.id === id);
@@ -214,39 +233,22 @@ function App() {
     if (target) loadCallsFor(target.dbId);
   };
 
-  const take = async (id) => {
+  const take = async (id, expectedOwner) => {
     const target = data.clients.find((item) => item.id === id);
-    if (!target || admin || !target.queued) return;
+    if (!target || admin || !data.callList) return;
     try {
-      await api.take(target.dbId, user.id);
+      await api.take(target.dbId, user.id, expectedOwner, data.callList.id);
       await refresh();
-      setNotice('Клиент взят в работу');
+      notify(expectedOwner ? 'Вы стали ответственным за клиента' : 'Клиент взят в работу');
     } catch (error) {
-      setNotice(error.message);
-      if (error.status === 409) await refresh();
+      notify(error.message, true);
+      await refresh();
     }
   };
 
-  const assign = async (ids, ownerName, replace) => {
-    if (!admin) return;
-    const operator = users.find((item) => item.full_name === ownerName && item.role === 'OPERATOR');
-    if (!operator) { setNotice('Оператор не найден'); return; }
-    let saved = 0;
-    try {
-      for (const id of ids) {
-        const target = data.clients.find((item) => item.id === id);
-        if (!target) continue;
-        const takeover = Boolean(target.ownerId) && target.ownerId !== operator.id;
-        if (takeover && !replace) continue;
-        await api.take(target.dbId, operator.id, takeover);
-        saved++;
-      }
-      if (saved) setNotice(replace ? 'Ответственный изменён' : 'Клиенты назначены');
-    } catch (error) {
-      setNotice(saved ? `Обновлено клиентов: ${saved}. ${error.message}` : error.message);
-    } finally {
-      await refresh();
-    }
+  const publish = async (period, ids, threshold) => {
+    await api.publishCallList(period, ids, threshold);
+    notify('Список передан операторам');
   };
 
   const saveCall = async (form) => {
@@ -259,17 +261,13 @@ function App() {
         comment: [form.agreement, form.comment].filter(Boolean).join(' · ') || null,
         called_at: form.backdated && form.date ? `${form.date}T12:00:00` : null,
         stage: form.stage || null,
-      });
-      setData((previous) => ({
-        ...previous, clients: previous.clients.map((item) => item.dbId === client.dbId
-          ? { ...item, next: form.next } : item),
-      }));
+      }, data.callList?.id);
       await refresh();
       await loadCallsFor(client.dbId);
-      setNotice('Звонок сохранён');
+      notify('Звонок сохранён');
       return true;
     } catch (error) {
-      setNotice(error.message);
+      notify(error.message, true);
       if (error.status === 409) await refresh();
       return false;
     }
@@ -279,25 +277,24 @@ function App() {
     const result = await api.importFile(meta.kind, file, {
       preview, sheet: meta.sheet, date: meta.date, period: meta.period.replace('квартал', 'кв.'),
     });
-    if (!preview && result.batch_id) {
-      setData((previous) => ({ ...previous, batches: [{ meta, result }, ...previous.batches] }));
-      void refresh();
-    }
+    if (!preview && result.batch_id) void refresh();
     return result;
   };
 
   const title = page === 'client' ? client?.name || 'Карточка клиента' : menus.find(([id]) => id === page)?.[1];
   const subtitle = page === 'client' && client ? 'Код КЦР ' + client.id + ' · ИНН ' + client.inn :
-    page === 'today' ? dateText(today) + ' · задачи на обзвон и проверку' : subtitles[page];
+    subtitles[page];
 
   return <div className="app">
     <aside className="sidebar">
       <div className="brand"><div className="wordmark">КОНТУР</div><strong>Контроль документов</strong></div>
       <nav aria-label="Основная навигация">
-        {(admin ? menus : menus.filter(([id]) => id === 'today')).map(([id, label]) => <button key={id} type="button"
-          className={page === id || (page === 'client' && back === id) ? 'active' : ''} aria-current={page === id ? 'page' : undefined} onClick={() => nav(id)}>{label}</button>)}
+        {menus.filter(([id]) => admin ? id !== 'today' : id === 'today').map(([id, label]) => <button key={id} type="button"
+          className={page === id || (page === 'client' && back === id) ? 'active' : ''} aria-current={page === id ? 'page' : undefined} onClick={() => { if (id === 'clients') setImported(null); nav(id); }}>{label}</button>)}
       </nav>
-      <div className="profile"><strong>{user.name}</strong><span>{user.label}</span><button className="text-button" type="button" onClick={() => { setNotice(''); setUser(null); }}>Выйти</button></div>
+      <div className="profile"><strong>{user.name}</strong><span>{user.label}</span><button className="text-button" type="button" onClick={() => { requestId.current++;
+        setNotice(null); setUser(null); setImported(null);
+        setData({ clients: [], callList: null }); setHistoryState({}); setDataError(''); }}>Выйти</button></div>
     </aside>
     <main className="main">
       <header className="topbar">
@@ -307,32 +304,42 @@ function App() {
       {dataError && <div className="notice red" role="alert">Не удалось загрузить данные: {dataError} <Button onClick={refresh}>Повторить</Button></div>}
       {loading && <p className="muted">Обновляем данные…</p>}
       <div className="content" key={page}>
-        {page === 'clients' && admin && <ClientList clients={data.clients} open={open} onQueue={() => nav('queue')} />}
-        {page === 'queue' && admin && <Queue clients={data.clients} open={open} assign={assign} operators={operatorNames} />}
-        {page === 'imports' && admin && <ImportScreen batches={data.batches} openClients={() => nav('clients')} onImport={handleImport} />}
-        {page === 'today' && <TodayScreen clients={pooled} user={user} open={open} take={take} />}
+        {page === 'clients' && admin && <ClientList
+          key={imported?.key || 'all'} imported={imported} clearImport={() => setImported(null)}
+          clients={imported ? data.clients.filter((item) => imported.changes.has(item.id)) : data.clients}
+          open={open} onQueue={(period) => { setQueuePeriod(period); nav('queue'); }} />}
+        {page === 'queue' && admin && <Queue clients={data.clients} open={open} period={queuePeriod} setPeriod={setQueuePeriod} onPublish={publish} refresh={refresh} />}
+        {page === 'imports' && admin && <ImportScreen openClients={(meta, report) => {
+          setImported({ name: meta.name, period: meta.period, key: report.batch_id,
+            changes: new Map(report.changes.map((item) => [item.kcr_code, item.snapshot_id])) });
+          nav('clients');
+        }} onImport={handleImport} />}
+        {page === 'today' && !admin && <TodayScreen clients={data.clients} callList={data.callList} user={user} open={open} take={take} refresh={refresh} />}
         {page === 'assistant' && admin && <Assistant clients={data.clients} open={open} />}
+        {page === 'client' && !client && !loading && <div className="notice">
+          Карточка недоступна в текущем списке. <Button onClick={() => nav(back)}>Вернуться к списку</Button>
+        </div>}
         {page === 'client' && client && <div className="stack">
           <div><Button onClick={() => nav(back)}>Назад к списку</Button></div>
-          <ClientCard key={client.id} client={client} user={user} operators={operatorNames}
+          <ClientCard key={client.id} client={client} user={user}
             historyState={historyState[client.dbId]}
             retryHistory={() => loadCallsFor(client.dbId)}
-            take={() => take(client.id)} assign={(owner) => assign([client.id], owner, Boolean(client.owner))}
+            take={take}
             save={saveCall}
             claim={(value) => {
               if (!admin) return;
               setData((previous) => ({ ...previous, clients: previous.clients.map((item) => item.dbId !== client.dbId ? item : {
                 ...item, claims: [value, ...item.claims],
               }) }));
-              setNotice('Претензия сохранена (демо)');
+              notify('Претензия сохранена (демо)');
             }} />
         </div>}
       </div>
     </main>
-    {notice && <div className="toast" role="status"><Badge tone="green">Готово</Badge><strong>{notice}</strong></div>}
+    {notice && <div className="toast" role="status"><Badge tone={notice.error ? "red" : "green"}>{notice.error ? "Ошибка" : "Готово"}</Badge><strong>{notice.message}</strong></div>}
     {help && <Panel title="Помощь" modal onClose={() => setHelp(false)}>
-      <p>{admin ? 'Начните с загрузки Excel или откройте список клиентов, чтобы подготовить обзвон.' : 'Откройте «Сегодня нужно», выберите клиента и запишите результат контакта в карточке.'}</p>
-      <p>Клиенты, срезы и звонки сохраняются в базе. ИИ-помощник, претензии и дата следующего контакта работают в деморежиме.</p>
+      <p>{admin ? 'Начните с загрузки Excel или откройте список клиентов, чтобы подготовить обзвон.' : 'Откройте «Клиенты в работе», возьмите клиента и запишите результат контакта в карточке.'}</p>
+      <p>Клиенты, срезы и звонки сохраняются в базе. ИИ-помощник, претензии и вход работают в деморежиме.</p>
       <div className="actions"><Button primary onClick={() => setHelp(false)}>Понятно</Button></div>
     </Panel>}
   </div>;

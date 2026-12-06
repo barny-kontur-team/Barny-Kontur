@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import AppUser, Client, Communication, WorkCycle
+from models import AppUser, CallList, CallListEntry, Client, Communication, WorkCycle
 
 STAGE_FIRST_CALL = "Первый звонок"
 STAGE_DETECTED = "Выявлены непереданные документы"
@@ -57,6 +57,11 @@ class AlreadyTaken(CallsError):
         super().__init__(f"Клиента уже взял в работу {who} (id {operator_id})")
 
 
+class OwnershipChanged(CallsError):
+    def __init__(self) -> None:
+        super().__init__("Ответственный изменился. Проверьте, кто сейчас ведёт клиента.")
+
+
 class NoActiveCycle(CallsError):
     def __init__(self) -> None:
         super().__init__("Сначала возьмите клиента в работу")
@@ -88,12 +93,9 @@ def _get_operator(db: Session, operator_id: int) -> AppUser:
     return user
 
 
-def _active_cycle(db: Session, client_id: int) -> WorkCycle | None:
-    return db.scalar(
-        select(WorkCycle)
-        .where(WorkCycle.client_id == client_id, WorkCycle.closed_at.is_(None))
-        .order_by(WorkCycle.id.desc())
-    )
+def _active_cycle(db: Session, client_id: int, *, lock: bool = False) -> WorkCycle | None:
+    query = select(WorkCycle).where(WorkCycle.client_id == client_id, WorkCycle.closed_at.is_(None))
+    return db.scalar(query.with_for_update() if lock else query)
 
 
 def operator_name(db: Session, operator_id: int | None) -> str | None:
@@ -104,13 +106,15 @@ def operator_name(db: Session, operator_id: int | None) -> str | None:
 
 
 def take_client(db: Session, client_id: int, operator_id: int,
-                takeover: bool = False) -> tuple[WorkCycle, bool]:
+                takeover: bool = False, *, expected_operator_id: int | None = None) -> tuple[WorkCycle, bool]:
     """Взять клиента в работу. Возвращает (цикл, был ли перехват)."""
     _get_client(db, client_id)
     _get_operator(db, operator_id)
 
-    cycle = _active_cycle(db, client_id)
+    cycle = _active_cycle(db, client_id, lock=True)
     if cycle is None:
+        if expected_operator_id is not None:
+            raise OwnershipChanged()
         cycle = WorkCycle(
             client_id=client_id,
             operator_id=operator_id,
@@ -124,7 +128,7 @@ def take_client(db: Session, client_id: int, operator_id: int,
             # Параллельный оператор успел первым: индекс WC-01 не дал создать второй
             # активный цикл. Перечитываем и разбираем владение ниже.
             db.rollback()
-            cycle = _active_cycle(db, client_id)
+            cycle = _active_cycle(db, client_id, lock=True)
             if cycle is None:
                 raise CallsError("Не удалось взять клиента, повторите") from None
         else:
@@ -134,13 +138,18 @@ def take_client(db: Session, client_id: int, operator_id: int,
     if cycle.operator_id == operator_id:
         return cycle, False
 
-    if not takeover:
+    if expected_operator_id is not None and cycle.operator_id != expected_operator_id:
+        raise OwnershipChanged()
+    if not takeover and cycle.operator_id is not None:
         raise AlreadyTaken(cycle.operator_id, operator_name(db, cycle.operator_id))
 
+    takeover_performed = cycle.operator_id is not None
     cycle.operator_id = operator_id
+    if not takeover_performed and cycle.stage == STAGE_DETECTED:
+        cycle.stage = STAGE_FIRST_CALL
     db.commit()
     db.refresh(cycle)
-    return cycle, True
+    return cycle, takeover_performed
 
 
 def add_call(db: Session, client_id: int, operator_id: int, promised_date: date, *,
@@ -152,7 +161,7 @@ def add_call(db: Session, client_id: int, operator_id: int, promised_date: date,
     _get_client(db, client_id)
     _get_operator(db, operator_id)
 
-    cycle = _active_cycle(db, client_id)
+    cycle = _active_cycle(db, client_id, lock=True)
     if cycle is None:
         raise NoActiveCycle()
     if cycle.operator_id != operator_id:
@@ -207,13 +216,14 @@ def get_work(db: Session, client_id: int) -> tuple[WorkCycle | None, str | None]
     return cycle, operator_name(db, cycle.operator_id)
 
 
-def list_work(db: Session) -> list[dict]:
+def list_work(db: Session, call_list_id: int | None = None) -> list[dict]:
     """Все активные циклы: ответственный, этап и последний звонок."""
-    cycles = db.scalars(
-        select(WorkCycle)
-        .where(WorkCycle.closed_at.is_(None))
-        .order_by(WorkCycle.id)
-    ).all()
+    query = select(WorkCycle).where(WorkCycle.closed_at.is_(None)).order_by(WorkCycle.id)
+    if call_list_id is not None:
+        query = query.join(CallListEntry, CallListEntry.client_id == WorkCycle.client_id).join(CallList).where(
+            CallListEntry.list_id == call_list_id, CallList.is_current.is_(True),
+        )
+    cycles = db.scalars(query).all()
     result: list[dict] = []
     for cycle in cycles:
         last_call = db.scalar(

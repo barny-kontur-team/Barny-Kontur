@@ -2,15 +2,15 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
-import re
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models import Client, DocumentSnapshot, ImportBatch
+from models import Client, DocumentSnapshot, ImportBatch, ImportReport
+from reporting_periods import period_forms
 from .validation import ImportRow, client_values, flag_duplicates, snapshot_values
 
-QUARTERS = ("I", "II", "III", "IV")
 CLIENT_LABELS = {
     "inn": "ИНН",
     "kpp": "КПП",
@@ -52,20 +52,6 @@ class ImportPlan:
             "changes": changes,
             "message": self.message,
         }
-
-
-def period_forms(period: str) -> tuple[str, str] | None:
-    """Match the two period spellings already supported by the snapshot API."""
-    value = period.strip()
-    iso = re.fullmatch(r"(\d{4})-Q([1-4])", value)
-    if iso:
-        year, quarter = iso.groups()
-        return value, f"{QUARTERS[int(quarter) - 1]} кв. {year}"
-    human = re.fullmatch(r"(I|II|III|IV) кв\. (\d{4})", value)
-    if human:
-        quarter, year = human.groups()
-        return f"{year}-Q{QUARTERS.index(quarter) + 1}", value
-    return None
 
 
 def plan_import(db: Session, rows: list[ImportRow], *, lock: bool,
@@ -173,7 +159,7 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
 
 
 def save_import(db: Session, plan: ImportPlan, *, kind: str, filename: str,
-                recalculate, present_snapshot) -> dict:
+                recalculate, present_snapshot, metadata: dict) -> dict:
     if not plan.pending:
         return plan.report("UNCHANGED")
     batch = ImportBatch(
@@ -208,5 +194,6 @@ def save_import(db: Session, plan: ImportPlan, *, kind: str, filename: str,
     report["batch_id"] = batch.id
     if kind == "snapshots":
         report["recalculated_clients"] = recalculated
+    db.add(ImportReport(batch_id=batch.id, metadata_json=metadata, report_json=jsonable_encoder(report)))
     db.commit()
     return report

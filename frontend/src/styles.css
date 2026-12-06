@@ -103,6 +103,14 @@ input[type=checkbox] { min-height: auto; accent-color: var(--blue); }
 .dropzone { min-height: 86px; display: grid; align-content: center; gap: 7px; text-align: left; background: #f1f7ff; border: 1px dashed #729cff; border-radius: 8px; color: #1d4ed8; padding: 12px 18px; overflow-wrap: anywhere; }
 .dropzone small { color: var(--muted); }
 .search { width: min(320px, 100%); }
+.client-filters { flex: 1 1 36rem; }
+.client-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 16px 24px;
+  margin: 0;
+}
+.client-overview dd { margin: 4px 0 0; font-weight: 550; }
 .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .steps span { min-width: 128px; padding: 11px 14px; border: 1px solid var(--border); background: #fff; border-radius: 8px; color: var(--muted); font-size: .875rem; }
 .steps span.selected { background: var(--blue); border-color: var(--blue); color: #fff; }

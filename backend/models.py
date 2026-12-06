@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     BIGINT,
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -204,3 +205,38 @@ class ImportBatch(Base):
     status: Mapped[str] = mapped_column(String(40), nullable=False)
     created_count: Mapped[int | None] = mapped_column(Integer)
     error_count: Mapped[int | None] = mapped_column(Integer)
+
+
+class ImportReport(Base):
+    """Результат сохранённой загрузки в том виде, в котором его увидел администратор."""
+
+    __tablename__ = "import_report"
+
+    batch_id: Mapped[int] = mapped_column(ForeignKey("import_batch.id"), primary_key=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    report_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class CallList(Base):
+    """Состав опубликованного списка сохраняется, даже когда список сменяется."""
+
+    __tablename__ = "call_list"
+    __table_args__ = (
+        Index(
+            "uq_call_list_current", "is_current", unique=True,
+            postgresql_where=text("is_current"), sqlite_where=text("is_current"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT().with_variant(Integer, "sqlite"), primary_key=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reporting_period: Mapped[str] = mapped_column(String(20), nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class CallListEntry(Base):
+    __tablename__ = "call_list_entry"
+
+    list_id: Mapped[int] = mapped_column(ForeignKey("call_list.id"), primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"), primary_key=True)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("document_snapshot.id"), nullable=False)

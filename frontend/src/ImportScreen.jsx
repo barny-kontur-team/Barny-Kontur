@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, ClientTypes, Field, Metric, Select, Table } from './ui';
 import { dateText, inspectRows } from './demo';
+import { api } from './api';
+import { periodKey, periodLabel } from './periods';
 
 const quarters = ['I', 'II', 'III', 'IV'];
 const snapshotMode = 'Срез документов';
@@ -50,7 +52,7 @@ function valueText(value) {
 function Changes({ changes, snapshots, done }) {
   const headers = ['Код КЦР', 'Клиент', snapshots ? 'Непереданные документы, было → стало' : 'Поля, было → стало'];
   if (snapshots && done) headers.push('Тип клиента', 'Новая динамика');
-  return <Table headers={headers} label="Изменения по клиентам">
+  return <Table headers={headers} pageSize={50} label="Изменения по клиентам">
     {changes.map((change) => <tr key={change.kcr_code}>
       <td>{change.kcr_code}</td>
       <td>{change.client}</td>
@@ -65,7 +67,7 @@ function Changes({ changes, snapshots, done }) {
   </Table>;
 }
 
-export default function ImportScreen({ batches, onImport, openClients }) {
+export default function ImportScreen({ onImport, openClients }) {
   const [mode, setMode] = useState(snapshotMode);
   const [quarter, setQuarter] = useState('IV');
   const [year, setYear] = useState('2026');
@@ -77,6 +79,37 @@ export default function ImportScreen({ batches, onImport, openClients }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef(null);
+  const [batches, setBatches] = useState([]);
+  const [historyError, setHistoryError] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(true);
+
+  async function loadHistory() {
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      setBatches((await api.imports()).batches);
+    } catch (error) {
+      setHistoryError(error.message);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  useEffect(() => { void loadHistory(); }, []);
+
+  async function openBatch(id) {
+    setBusy(true);
+    setHistoryError('');
+    try {
+      const { meta, report } = await api.importDetails(id);
+      setMessage('');
+      setView({ meta, report, done: true });
+    } catch (error) {
+      setHistoryError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function choose(file) {
     setMessage('');
@@ -122,6 +155,7 @@ export default function ImportScreen({ batches, onImport, openClients }) {
     try {
       const result = meta.demo ? { ...report, status: 'PARTIAL' } : await onImport(meta, source.file);
       setView({ meta, report: result, done: true });
+      if (result.batch_id) void loadHistory();
     } catch (error) {
       if (error.detail?.status === 'REJECTED') setView({ meta, report: error.detail, done: false });
       else setMessage(error.message);
@@ -175,22 +209,28 @@ export default function ImportScreen({ batches, onImport, openClients }) {
             choose(null);
             setSource({ name: 'Демо · ' + name, duplicate: index === 1 });
           }}>{name}</Button>)}</div></>}
-        <h3>Загрузки за эту сессию</h3>
-        {batches.length ? batches.map((batch) => <div className="inset" key={batch.result.batch_id}>
-          <strong>{batch.meta.name}</strong>
-          <div className="muted">{batch.meta.date && dateText(batch.meta.date) + ' · '}
-            {batch.result.created} добавлено · {batch.result.updated} обновлено · {batch.result.error_count} с ошибками</div>
-          <Button disabled={busy} onClick={() => { setMessage(''); setView({ meta: batch.meta, report: batch.result, done: true }); }}>Открыть результат</Button>
-        </div>) : <p>Загрузок пока нет.</p>}
+        <h3>История загрузок</h3>
+        {historyLoading && <p>Загружаем историю…</p>}
+        {historyError && <p className="notice red" role="alert">{historyError} <Button onClick={loadHistory}>Повторить</Button></p>}
+        {batches.map((batch) => <div className="inset" key={batch.id}>
+          <strong>{batch.name}</strong>
+          <div className="muted">{dateText(batch.imported_at)}
+            {batch.period && ' · ' + periodLabel(periodKey(batch.period))}
+            {batch.error_count != null && ` · строк с ошибками: ${batch.error_count}`}</div>
+          {batch.has_report ? <Button disabled={busy} onClick={() => openBatch(batch.id)}>Открыть отчёт</Button> :
+            <div className="muted">Подробный отчёт недоступен</div>}
+        </div>)}
+        {!historyLoading && !historyError && !batches.length && <p>Загрузок пока нет.</p>}
       </aside>
     </div> : <section className="card stack">
       <div className="between">
         <div><h2>{done ? 'Импорт завершён' : rejected ? 'Файл отклонён' : 'Предварительный просмотр'}</h2>
-          <p>{meta.name}{meta.sheet && ' · ' + meta.sheet}{meta.date && ' · ' + meta.period + ' · ' + dateText(meta.date)}</p></div>
+          <p>{meta.name}{meta.sheet && ' · ' + meta.sheet}{meta.date && ' · ' + periodLabel(periodKey(meta.period)) + ' · ' + dateText(meta.date)}</p></div>
         {meta.demo && <Badge>Демо</Badge>}
       </div>
       <div className="metrics">
         <Metric label="Строк в файле" value={report.count} />
+        {done && <Metric label="Сохранено строк" value={saveCount} />}
         <Metric label={done ? 'Добавлено' : 'Будет добавлено'} value={report.created} />
         <Metric label={done ? 'Обновлено' : 'Будет обновлено'} value={report.updated} />
         <Metric label="Строк с ошибками" value={report.error_count} />
@@ -201,7 +241,7 @@ export default function ImportScreen({ batches, onImport, openClients }) {
       {!rejected && !!report.error_count && <p className="notice">{done ? 'Строки с ошибками пропущены.' : 'Будут сохранены только строки без ошибок.'}</p>}
       {!!report.errors.length && <section className="stack">
         <div className="between"><h3>Ошибки импорта</h3><Button onClick={() => downloadErrors(report.errors)}>Скачать ошибки CSV</Button></div>
-        <Table headers={['Строка Excel', 'Код КЦР', 'Причина']} label="Ошибки импорта">
+        <Table headers={['Строка Excel', 'Код КЦР', 'Причина']} pageSize={50} label="Ошибки импорта">
           {report.errors.map(({ row, kcr_code, reason }) => <tr key={row}><td>{row}</td><td>{kcr_code || '—'}</td><td>{reason}</td></tr>)}
         </Table>
       </section>}
@@ -212,7 +252,7 @@ export default function ImportScreen({ batches, onImport, openClients }) {
       <div className="between">
         <Button disabled={busy} onClick={() => { if (done) choose(null); setView(null); setMessage(''); }}>
           {done ? 'Новая загрузка' : 'Назад к файлу'}</Button>
-        {done ? <Button primary onClick={openClients}>Перейти к клиентам</Button> :
+        {done ? <Button primary onClick={() => openClients(meta, report)} disabled={meta.demo || !report.changes.length}>Показать клиентов из загрузки</Button> :
           !rejected && saveCount > 0 && <Button disabled={busy} primary onClick={commit}>
             {busy ? 'Сохраняем…' : 'Сохранить строки (' + saveCount + ')'}</Button>}
       </div>

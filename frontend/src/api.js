@@ -40,13 +40,26 @@ function sendImport(kind, file, { preview, sheet, date, period } = {}) {
   return request('/imports/' + kind, { method: 'POST', body: form });
 }
 
+function scoped(path, listId) {
+  return listId ? `${path}?call_list_id=${listId}` : path;
+}
+
 export const api = {
   users: () => request('/users'),
-  clients: () => request('/clients'),
-  work: () => request('/work'),
-  calls: (clientId) => request(`/clients/${clientId}/calls`),
-  take: (clientId, operatorId, takeover = false) =>
-    send('POST', `/clients/${clientId}/take`, { operator_id: operatorId, takeover }),
-  addCall: (clientId, payload) => send('POST', `/clients/${clientId}/calls`, payload),
+  clients: (listId) => request(scoped('/clients', listId)),
+  work: (listId) => request(scoped('/work', listId)),
+  calls: (clientId, listId) => request(scoped(`/clients/${clientId}/calls`, listId)),
+  take: (clientId, operatorId, expectedOwner, listId) =>
+    send('POST', scoped(`/clients/${clientId}/take`, listId), {
+      operator_id: operatorId, takeover: expectedOwner != null, expected_operator_id: expectedOwner,
+    }),
+  imports: () => request('/imports'),
+  importDetails: (id) => request(`/imports/${id}`),
+  callLists: () => request('/call-lists'),
+  callList: (id) => request(`/call-lists/${id}`),
+  currentCallList: () => request('/call-lists/current'),
+  publishCallList: (period, snapshotIds, threshold) =>
+    send('POST', '/call-lists', { period, snapshot_ids: snapshotIds, threshold }),
+  addCall: (clientId, payload, listId) => send('POST', scoped(`/clients/${clientId}/calls`, listId), payload),
   importFile: sendImport,
 };
