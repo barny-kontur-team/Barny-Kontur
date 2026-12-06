@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { TakeDialog } from './ClientScreens';
-import { documentCount, documentPercent } from './periods';
+import { documentCount, documentPercent, periodLabel } from './periods';
 import { Badge, Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel } from './ui';
 import { canCall, dateStatus, dateText, recommendation, stages, today } from './demo';
 
@@ -65,7 +65,7 @@ function ClaimForm({ client, close, save }) {
   </Panel>;
 }
 
-export default function ClientCard({ client, user, save, take, claim, historyState, retryHistory }) {
+export default function ClientCard({ client, user, save, take, claim, historyState, retryHistory, selectedPeriods }) {
   const [panel, setPanel] = useState('');
   const close = () => setPanel('');
   const snapshot = client.workSnapshot || client.snapshots[0];
@@ -83,8 +83,13 @@ export default function ClientCard({ client, user, save, take, claim, historySta
       <div><dt className="muted">Ограничение обзвона</dt><dd><CallRestriction tags={client.tags} /></dd></div>
     </dl>
     <div className="metrics compact">
-      <Metric label="Не передано" value={documentCount(snapshot)} note={documentPercent(snapshot) + ' · ' + snapshot.trend} />
-      <Metric label="Прошлый срез" value={documentCount(client.snapshots[1])} />
+      {selectedPeriods.length ? selectedPeriods.map(({ key, snapshot: periodSnapshot }) =>
+        <Metric key={key} label={periodLabel(key)} value={documentCount(periodSnapshot)}
+          note={periodSnapshot && [documentPercent(periodSnapshot), dateText(periodSnapshot.date), periodSnapshot.trend].join(' · ')} />) : <>
+        <Metric label="Не передано" value={documentCount(snapshot)}
+          note={snapshot && documentPercent(snapshot) + ' · ' + snapshot.trend} />
+        <Metric label="Прошлый срез" value={documentCount(client.snapshots[1])} />
+      </>}
       <Metric label="Обещанный срок" value={dateText(client.due)} note={dateStatus(client.due)} />
     </div>
     <div className="split card-split">
