@@ -18,6 +18,8 @@ from features import Client as ReferenceClient, FeatureCalculator as ReferenceCa
 from dynamics.features import FeatureCalculator, Client, RawSlice
 from importer.validation import parse_workbook, ImportValidationError
 from models import Client as DbClient, DocumentSnapshot, ImportBatch
+from auth import get_db as auth_db
+from tests.credentials import add_admin, sign_in
 from db import Base
 from main import app
 from dynamics.router import get_db as dynamic_db
@@ -69,12 +71,16 @@ def test_persisted_history_endpoint_and_duplicate_import():
     Local=sessionmaker(engine,expire_on_commit=False)
     def override():
         with Local() as db:yield db
+    with Local.begin() as db:
+        add_admin(db)
+    app.dependency_overrides[auth_db]=override
     app.dependency_overrides[dynamic_db]=override
     app.dependency_overrides[importer_db]=override
     try:
         folder=BASE/'01_Корректные_импорты'
         cfile=folder/'00_Клиенты.xlsx'
         with TestClient(app) as client:
+            sign_in(client, 'admin')
             r=client.post('/api/imports/clients',files={'file':(cfile.name,cfile.read_bytes(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')})
             assert r.status_code==200,r.text
             with Local() as db:

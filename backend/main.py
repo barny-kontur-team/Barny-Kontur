@@ -1,8 +1,9 @@
 """Точка входа FastAPI и подключение модулей сервиса."""
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
+from auth import require_admin, router as auth_router
 from calls.router import router as calls_router
 from ai.router import router as ai_router
 from call_lists import router as call_lists_router
@@ -21,7 +22,9 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
-app.include_router(create_importer_router(recalculate_client, present_imported_snapshot), prefix="/api")
+app.include_router(auth_router, prefix="/api")
+app.include_router(create_importer_router(recalculate_client, present_imported_snapshot),
+                   prefix="/api", dependencies=[Depends(require_admin)])
 app.include_router(dynamics_router, prefix="/api")
 app.include_router(calls_router, prefix="/api")
 app.include_router(call_lists_router, prefix="/api")

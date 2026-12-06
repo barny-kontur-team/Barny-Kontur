@@ -20,6 +20,7 @@ services:
     ports:
       - "8000:8000"
     environment:
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-kcr}:${POSTGRES_PASSWORD:-kcr}@db:5432/${POSTGRES_DB:-kcr}
     depends_on:
       db:

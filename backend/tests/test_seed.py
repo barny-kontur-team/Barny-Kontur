@@ -3,6 +3,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 import seed
+from tests.credentials import PASSWORD
 from db import Base
 from models import AppUser, Client, Communication, DocumentSnapshot, ImportBatch, WorkCycle
 
@@ -21,11 +22,11 @@ def sessions(monkeypatch):
 
 
 def test_demo_seed_is_repeatable_and_preserves_existing_changes(sessions):
-    assert seed.seed() == (4, 20)
+    assert seed.seed(PASSWORD) == (4, 20)
     with sessions.begin() as db:
         client = db.scalar(select(Client).where(Client.kcr_code == "1000001"))
         client.organization_name = "Изменённое тестовое название"
-    assert seed.seed() == (0, 0)
+    assert seed.seed(PASSWORD) == (0, 0)
 
     with sessions() as db:
         expected_counts = {Client: 20, AppUser: 4, DocumentSnapshot: 34,
@@ -43,7 +44,7 @@ def test_demo_seed_rejects_foreign_client_code(sessions):
         db.add(Client(kcr_code="1000001", inn="9900000001", organization_name="Другой клиент"))
 
     with pytest.raises(ValueError, match="1000001"):
-        seed.seed()
+        seed.seed(PASSWORD)
 
     with sessions() as db:
         assert db.scalar(select(Client)).organization_name == "Другой клиент"
