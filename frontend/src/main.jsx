@@ -143,6 +143,7 @@ function App() {
   const [dataError, setDataError] = useState('');
   const [page, setPage] = useState('clients');
   const [clientId, setClientId] = useState('');
+  const [cardPeriods, setCardPeriods] = useState([]);
   const [imported, setImported] = useState(null);
   const [queuePeriod, setQueuePeriod] = useState('');
   const [back, setBack] = useState('clients');
@@ -225,9 +226,10 @@ function App() {
   const admin = user.role === 'admin';
   const client = data.clients.find((item) => item.id === clientId);
 
-  const open = (id) => {
+  const open = (id, periods = []) => {
     const target = data.clients.find((item) => item.id === id);
     setClientId(id);
+    setCardPeriods(periods);
     setBack(page);
     nav('client');
     if (target) loadCallsFor(target.dbId);
@@ -321,7 +323,7 @@ function App() {
         </div>}
         {page === 'client' && client && <div className="stack">
           <div><Button onClick={() => nav(back)}>Назад к списку</Button></div>
-          <ClientCard key={client.id} client={client} user={user}
+          <ClientCard key={client.id} client={client} user={user} selectedPeriods={cardPeriods}
             historyState={historyState[client.dbId]}
             retryHistory={() => loadCallsFor(client.dbId)}
             take={take}

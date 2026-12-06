@@ -80,20 +80,23 @@ export function ClientList({ clients, open, onQueue, imported, clearImport }) {
     </div>
     <div className="between wrap"><Filters {...filters} /><span>Найдено: {filtered.length}</span></div>
     <Table key={period + year + filterKey(filters)} pageSize={50} headers={['Код КЦР', 'Организация', 'Тип клиента', 'Этап работы', 'Ограничение обзвона', ...displayed.map(periodLabel)]} label="Клиенты" empty={!filtered.length}>
-      {filtered.map((client) => <tr key={client.id} onClick={() => open(client.id)} className="clickable">
-        <td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
-        <td><ClientTypes types={client.types} /></td>
-        <td>{stageLabel(client.stage)}</td>
-        <td><CallRestriction tags={client.tags} /></td>
-        {displayed.map((key) => {
-          const snapshot = snapshotFor(client, key);
-          return <td key={key}>{snapshot ? <>
-            <div className="nowrap">{documentCount(snapshot)} · {documentPercent(snapshot)}</div>
-            <div className="muted">{dateText(snapshot.date)}</div>
-            <Badge>{snapshot.trend}</Badge>
-          </> : 'Нет данных'}</td>;
-        })}
-      </tr>)}
+      {filtered.map((client) => {
+        const openForPeriod = () => open(client.id, displayed.map((key) => ({ key, snapshot: snapshotFor(client, key) })));
+        return <tr key={client.id} onClick={openForPeriod} className="clickable">
+          <td>{client.id}</td><td><ClientLink client={client} open={openForPeriod} /></td>
+          <td><ClientTypes types={client.types} /></td>
+          <td>{stageLabel(client.stage)}</td>
+          <td><CallRestriction tags={client.tags} /></td>
+          {displayed.map((key) => {
+            const snapshot = snapshotFor(client, key);
+            return <td key={key}>{snapshot ? <>
+              <div className="nowrap">{documentCount(snapshot)} · {documentPercent(snapshot)}</div>
+              <div className="muted">{dateText(snapshot.date)}</div>
+              <Badge>{snapshot.trend}</Badge>
+            </> : 'Нет данных'}</td>;
+          })}
+        </tr>;
+      })}
     </Table>
   </div>;
 }
