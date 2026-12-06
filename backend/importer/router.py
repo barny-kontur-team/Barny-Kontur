@@ -1,5 +1,5 @@
 """HTTP adapter for previewing and confirming client and snapshot imports."""
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -14,6 +14,7 @@ from .service import plan_import, save_import
 from .validation import ImportValidationError, read_workbook
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
+MOSCOW_TIME = timezone(timedelta(hours=3))
 
 
 def get_db():
@@ -38,6 +39,8 @@ def create_router(recalculate, present_snapshot) -> APIRouter:
                 raise ImportValidationError("Размер Excel-файла превышает 10 МБ.")
             if period is not None and not period_forms(period):
                 raise ImportValidationError("Неизвестный формат отчётного периода.")
+            if snapshot_date is not None and snapshot_date > datetime.now(MOSCOW_TIME).date():
+                raise ImportValidationError("Дата среза не может быть позже сегодняшней.")
             rows = read_workbook(content, kind, sheet_name)
         except ImportValidationError as exc:
             report = rejected(str(exc), row=exc.row, sheets=exc.sheets)

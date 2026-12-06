@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, ClientTypes, Field, Metric, Select, Table } from './ui';
-import { dateText, inspectRows } from './demo';
+import { dateText, inspectRows, today } from './demo';
 import { api } from './api';
 import { periodKey, periodLabel } from './periods';
 
@@ -183,7 +183,11 @@ export default function ImportScreen({ onImport, openClients }) {
             <Field label="Год отчётного периода"><input type="number" min="1000" max="9999" required value={year}
               onChange={(event) => setYear(event.target.value)} disabled={busy} /></Field>
           </div>
-          <Field label="Дата среза"><input type="date" required value={date} onChange={(event) => setDate(event.target.value)} disabled={busy} /></Field>
+          <Field label="Дата среза"><input type="date" required max={today} value={date}
+            onInvalid={({ currentTarget }) => {
+              if (currentTarget.validity.rangeOverflow) setMessage('Дата среза не может быть позже сегодняшней.');
+            }}
+            onChange={(event) => { setDate(event.target.value); setMessage(''); }} disabled={busy} /></Field>
         </>}
         <div className="field"><span>Excel-файл</span>
           <input ref={input} type="file" accept=".xlsx" hidden onChange={(event) => { choose(event.target.files[0]); event.target.value = ''; }} />
