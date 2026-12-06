@@ -5,6 +5,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from auth import Admin, SignedIn
 from call_context import last_calls
 from db import SessionLocal
 from models import CallList, CallListEntry, Client, DocumentSnapshot, WorkCycle
@@ -46,7 +47,7 @@ def details(db: Session, item: CallList) -> dict:
 
 
 @router.get("")
-def list_publications(db: Session = Depends(get_db)) -> dict:
+def list_publications(_admin: Admin, db: Session = Depends(get_db)) -> dict:
     rows = db.execute(
         select(CallList, func.count(CallListEntry.client_id))
         .outerjoin(CallListEntry).group_by(CallList.id).order_by(CallList.id.desc())
@@ -55,13 +56,13 @@ def list_publications(db: Session = Depends(get_db)) -> dict:
 
 
 @router.get("/current")
-def current_publication(db: Session = Depends(get_db)) -> dict:
+def current_publication(_user: SignedIn, db: Session = Depends(get_db)) -> dict:
     item = db.scalar(select(CallList).where(CallList.is_current.is_(True)))
     return {"list": details(db, item) if item else None}
 
 
 @router.get("/{list_id}")
-def publication(list_id: int, db: Session = Depends(get_db)) -> dict:
+def publication(list_id: int, _admin: Admin, db: Session = Depends(get_db)) -> dict:
     item = db.get(CallList, list_id)
     if item is None:
         raise HTTPException(404, "Список на обзвон не найден.")
@@ -69,7 +70,7 @@ def publication(list_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("", status_code=201)
-def publish(payload: Publication, db: Session = Depends(get_db)) -> dict:
+def publish(payload: Publication, _admin: Admin, db: Session = Depends(get_db)) -> dict:
     selected = set(payload.snapshot_ids)
     snapshots = db.execute(
         select(DocumentSnapshot, Client)

@@ -1,16 +1,13 @@
-"""Эндпоинты звонков: взятие в работу, событие звонка, история, ответственный.
-
-Авторизации пока нет: оператор передаётся в теле запроса (`operator_id`).
-После появления входа его надо брать из токена, а не из тела.
-"""
+"""Эндпоинты звонков, истории и ответственных."""
 from __future__ import annotations
 
 from typing import NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from auth import Admin, Operator, SignedIn
+from call_access import require_client_access, scoped_list
 from calls import service
 from calls.schemas import (
     CallOut,
@@ -25,7 +22,6 @@ from calls.schemas import (
     WorkOut,
 )
 from db import SessionLocal
-from models import CallList, CallListEntry
 
 router = APIRouter(tags=["calls"])
 
@@ -33,20 +29,6 @@ router = APIRouter(tags=["calls"])
 def get_db():
     with SessionLocal() as db:
         yield db
-
-
-def _require_current_list(db: Session, list_id: int | None, client_id: int, *, lock: bool = False) -> None:
-    if list_id is None:
-        return
-    query = (
-        select(CallList.id).join(CallListEntry)
-        .where(CallList.id == list_id, CallList.is_current.is_(True),
-               CallListEntry.client_id == client_id)
-    )
-    if lock:
-        query = query.with_for_update(read=True, of=CallList)
-    if db.scalar(query) is None:
-        raise HTTPException(409, "Список на обзвон обновился. Откройте текущий список.")
 
 
 def _http_error(exc: service.CallsError) -> NoReturn:
@@ -76,13 +58,13 @@ def _work_out(client_id: int, cycle, operator_name: str | None) -> WorkOut:
 
 
 @router.post("/clients/{client_id}/take", response_model=TakeOut)
-def take_client(client_id: int, payload: TakeRequest,
+def take_client(client_id: int, payload: TakeRequest, user: Operator,
                 call_list_id: int | None = None, db: Session = Depends(get_db)) -> TakeOut:
     """Взять клиента в работу. Повторно — идемпотентно; у коллеги — с takeover."""
-    _require_current_list(db, call_list_id, client_id, lock=True)
+    require_client_access(db, user, client_id, call_list_id, lock=True)
     try:
         cycle, takeover = service.take_client(
-            db, client_id, payload.operator_id, takeover=payload.takeover,
+            db, client_id, user.id, takeover=payload.takeover,
             expected_operator_id=payload.expected_operator_id,
         )
     except service.CallsError as exc:
@@ -93,13 +75,13 @@ def take_client(client_id: int, payload: TakeRequest,
 
 @router.post("/clients/{client_id}/calls", response_model=CallOut,
              status_code=status.HTTP_201_CREATED)
-def add_call(client_id: int, payload: CallRequest,
+def add_call(client_id: int, payload: CallRequest, user: Operator,
              call_list_id: int | None = None, db: Session = Depends(get_db)) -> CallOut:
     """Записать звонок: результат, комментарий и обязательный срок клиента."""
-    _require_current_list(db, call_list_id, client_id, lock=True)
+    require_client_access(db, user, client_id, call_list_id, lock=True)
     try:
         communication = service.add_call(
-            db, client_id, payload.operator_id, payload.promised_date,
+            db, client_id, user.id, payload.promised_date,
             result=payload.result,
             comment=payload.comment,
             contact_type=payload.contact_type,
@@ -123,9 +105,10 @@ def add_call(client_id: int, payload: CallRequest,
 
 
 @router.get("/clients/{client_id}/calls", response_model=CallsOut)
-def list_calls(client_id: int, call_list_id: int | None = None, db: Session = Depends(get_db)) -> CallsOut:
-    _require_current_list(db, call_list_id, client_id)
+def list_calls(client_id: int, user: SignedIn, call_list_id: int | None = None,
+               db: Session = Depends(get_db)) -> CallsOut:
     """История коммуникаций по клиенту, новые сверху."""
+    require_client_access(db, user, client_id, call_list_id)
     try:
         rows = service.list_calls(db, client_id)
     except service.CallsError as exc:
@@ -151,8 +134,9 @@ def list_calls(client_id: int, call_list_id: int | None = None, db: Session = De
 
 
 @router.get("/clients/{client_id}/work", response_model=WorkOut)
-def get_work(client_id: int, db: Session = Depends(get_db)) -> WorkOut:
+def get_work(client_id: int, user: SignedIn, db: Session = Depends(get_db)) -> WorkOut:
     """Кто ведёт клиента сейчас и на каком этапе."""
+    require_client_access(db, user, client_id)
     try:
         cycle, operator_name = service.get_work(db, client_id)
     except service.CallsError as exc:
@@ -161,14 +145,17 @@ def get_work(client_id: int, db: Session = Depends(get_db)) -> WorkOut:
 
 
 @router.get("/work", response_model=WorkListOut)
-def list_work(call_list_id: int | None = None, db: Session = Depends(get_db)) -> WorkListOut:
-    """Все активные циклы: ответственный, этап, последний звонок."""
-    return WorkListOut(work=service.list_work(db, call_list_id))
+def list_work(user: SignedIn, call_list_id: int | None = None, db: Session = Depends(get_db)) -> WorkListOut:
+    """Активные циклы, доступные текущему пользователю."""
+    scope = scoped_list(db, user, call_list_id)
+    if scope is None and user.role == "OPERATOR":
+        return WorkListOut(work=[])
+    return WorkListOut(work=service.list_work(db, scope))
 
 
 @router.get("/users", response_model=UsersOut)
-def list_users(db: Session = Depends(get_db)) -> UsersOut:
-    """Пользователи для входа и выбора ответственного (входа пока нет)."""
+def list_users(_admin: Admin, db: Session = Depends(get_db)) -> UsersOut:
+    """Список действующих пользователей для администратора."""
     return UsersOut(users=[
         UserOut(id=user.id, full_name=user.full_name, login=user.login, role=user.role)
         for user in service.list_users(db)

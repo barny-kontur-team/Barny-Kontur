@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TakeRequest(BaseModel):
-    """Кто берёт клиента. `takeover=True` — забрать у коллеги."""
+    """Взятие в работу от имени оператора из серверной сессии."""
 
-    operator_id: int = Field(gt=0)
+    model_config = ConfigDict(extra='forbid')
     takeover: bool = False
     expected_operator_id: int | None = Field(default=None, gt=0)
 
@@ -17,7 +17,7 @@ class TakeRequest(BaseModel):
 class CallRequest(BaseModel):
     """Событие звонка. Срок клиента (`promised_date`) обязателен."""
 
-    operator_id: int = Field(gt=0)
+    model_config = ConfigDict(extra='forbid')
     promised_date: date
     result: str | None = Field(default=None, max_length=100)
     comment: str | None = None

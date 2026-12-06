@@ -240,3 +240,13 @@ class CallListEntry(Base):
     list_id: Mapped[int] = mapped_column(ForeignKey("call_list.id"), primary_key=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("client.id"), primary_key=True)
     snapshot_id: Mapped[int] = mapped_column(ForeignKey("document_snapshot.id"), nullable=False)
+
+
+class AuthSession(Base):
+    """Серверная сессия. В базе хранится отпечаток токена из cookie."""
+
+    __tablename__ = "auth_session"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

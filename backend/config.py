@@ -6,6 +6,7 @@ class Settings:
     """Простое чтение окружения без внешних зависимостей."""
 
     def __init__(self) -> None:
+        self.session_cookie_secure = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
         self.app_name: str = "Barny-Kontur KCR API"
         self.database_url: str = os.getenv(
             "DATABASE_URL",

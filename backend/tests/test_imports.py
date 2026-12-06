@@ -10,6 +10,8 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from auth import get_db as auth_db
+from tests.credentials import add_admin, fixture_password_hash, sign_in
 from call_lists import get_db as call_lists_db
 from calls.router import get_db as calls_db
 from db import Base
@@ -30,15 +32,18 @@ def api():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine)
+    with sessions.begin() as db:
+        add_admin(db)
 
     def override():
         with sessions() as db:
             yield db
 
-    dependencies = (get_db, dynamics_db, call_lists_db, calls_db)
+    dependencies = (get_db, dynamics_db, call_lists_db, calls_db, auth_db)
     app.dependency_overrides.update(dict.fromkeys(dependencies, override))
     try:
         with TestClient(app) as client:
+            sign_in(client, "admin")
             yield client, sessions
     finally:
         for dependency in dependencies:
@@ -104,6 +109,29 @@ def test_h02_error_reports(api, number, reason, rows):
     with sessions() as db:
         assert db.scalar(select(func.count(DocumentSnapshot.id))) == 0
         assert db.scalar(select(func.count(ImportBatch.id))) == (1 if kind == "snapshots" else 0)
+
+
+def test_future_snapshot_is_rejected_before_writing(api):
+    client, sessions = api
+    assert upload(client, "clients", xlsx(CLIENT_HEADER, ("1000001", "7707083893", "Клиент"))).status_code == 200
+    source = xlsx(SNAPSHOT_HEADER, ("1000001", 30, 10))
+    future = {"day": "7777-06-07"}
+
+    preview = upload(client, "snapshots", source, preview=True, **future)
+    assert preview.status_code == 200
+    assert preview.json()["status"] == "REJECTED"
+    assert preview.json()["message"] == "Дата среза не может быть позже сегодняшней."
+
+    confirmation = upload(client, "snapshots", source, **future)
+    assert confirmation.status_code == 422
+    assert confirmation.json()["detail"] == preview.json()
+    with sessions() as db:
+        assert db.scalar(select(func.count(DocumentSnapshot.id))) == 0
+        assert db.scalar(select(func.count(ImportBatch.id))) == 1
+
+    assert upload(client, "snapshots", source).status_code == 200
+    with sessions() as db:
+        assert db.scalar(select(func.count(DocumentSnapshot.id))) == 1
 
 
 def test_two_anonymized_snapshots_preserve_history_and_reject_repeat(api):
@@ -280,8 +308,8 @@ def test_imported_vip_and_calculated_types_coexist_with_snapshot_dynamics(api):
 def test_review_workflow_persists_import_and_shared_call_lists(api):
     client, sessions = api
     with sessions.begin() as db:
-        db.add_all(AppUser(id=number, full_name=f"Оператор {number}", login=f"operator{number}",
-                          password_hash="fixture", role="OPERATOR", is_active=True)
+        db.add_all(AppUser( full_name=f"Оператор {number}", login=f"operator{number}",
+                          password_hash=fixture_password_hash(), role="OPERATOR", is_active=True)
                    for number in (1, 2, 3))
 
     assert upload(client, "clients", xlsx(
@@ -310,20 +338,23 @@ def test_review_workflow_persists_import_and_shared_call_lists(api):
     assert [item["kcr_code"] for item in customers] == ["1000001"]
     customer_id = customers[0]["id"]
     take_path = f"/api/clients/{customer_id}/take"
-    assert client.post(take_path + scoped, json={"operator_id": 1}).status_code == 200
-    assert client.post(take_path + scoped, json={"operator_id": 2}).status_code == 409
-    assert client.post(take_path + scoped, json={
-        "operator_id": 2, "takeover": True, "expected_operator_id": 1,
-    }).status_code == 200
-    assert client.post(take_path + scoped, json={
-        "operator_id": 3, "takeover": True, "expected_operator_id": 1,
-    }).status_code == 409
-    assert client.get("/api/work" + scoped).json()["work"][0]["operator_id"] == 2
+    operator_ids = {row["login"]: row["id"] for row in client.get("/api/users").json()["users"]}
+    sign_in(client, "operator1")
+    assert client.post(take_path + scoped, json={}).status_code == 200
+    sign_in(client, "operator2")
+    assert client.post(take_path + scoped, json={}).status_code == 409
+    takeover = {"takeover": True, "expected_operator_id": operator_ids["operator1"]}
+    assert client.post(take_path + scoped, json=takeover).status_code == 200
+    sign_in(client, "operator3")
+    assert client.post(take_path + scoped, json=takeover).status_code == 409
+    assert client.get("/api/work" + scoped).json()["work"][0]["operator_id"] == operator_ids["operator2"]
 
+    sign_in(client, "operator2")
     calls = f"/api/clients/{customer_id}/calls"
     assert client.post(calls + scoped, json={
-        "operator_id": 2, "promised_date": "2026-04-25", "called_at": "2026-04-21T12:00:00",
+        "promised_date": "2026-04-25", "called_at": "2026-04-21T12:00:00",
     }).status_code == 201
+    sign_in(client, "admin")
     assert client.post("/api/call-lists", json={
         "period": "2026-Q1", "snapshot_ids": [one["snapshot_id"]],
     }).status_code == 422
@@ -338,10 +369,13 @@ def test_review_workflow_persists_import_and_shared_call_lists(api):
     archived = client.get(f"/api/call-lists/{first_id}").json()
     assert archived["current"] is False
     assert [item["kcr_code"] for item in archived["members"]] == ["1000001"]
-    assert client.get("/api/clients" + scoped).json()["clients"] == []
+    sign_in(client, "operator2")
+    assert client.get("/api/clients" + scoped).status_code == 409
     assert client.get(calls + scoped).status_code == 409
+    assert client.get(calls).status_code == 403
+    sign_in(client, "admin")
     assert client.get(calls).json()["calls"][0]["promised_date"] == "2026-04-25"
-    assert client.get(take_path.replace("/take", "/work")).json()["operator_id"] == 2
+    assert client.get(take_path.replace("/take", "/work")).json()["operator_id"] == operator_ids["operator2"]
 
     next_snapshot = upload(client, "snapshots", xlsx(
         SNAPSHOT_HEADER, ("1000001", None, 2),

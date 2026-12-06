@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from auth import SignedIn
+from call_access import require_client_access, scoped_list
 from call_context import last_calls
 from db import SessionLocal
 from models import CallList, CallListEntry, Client, DocumentSnapshot, WorkCycle
@@ -69,8 +71,11 @@ def _history(client: Client, rows: list[DocumentSnapshot]) -> list[dict]:
 
 
 @router.get("/clients")
-def list_clients(call_list_id: int | None = None, db: Session = Depends(get_db)) -> dict:
-    """Клиенты с историей. Для операторского экрана можно ограничить текущим списком."""
+def list_clients(user: SignedIn, call_list_id: int | None = None, db: Session = Depends(get_db)) -> dict:
+    """Клиенты с историей, доступные текущему пользователю."""
+    call_list_id = scoped_list(db, user, call_list_id)
+    if call_list_id is None and user.role == "OPERATOR":
+        return {"clients": []}
     query = select(Client).order_by(Client.kcr_code)
     if call_list_id is not None:
         query = query.join(CallListEntry).join(CallList).where(
@@ -119,7 +124,8 @@ def list_clients(call_list_id: int | None = None, db: Session = Depends(get_db))
 
 
 @router.get("/clients/{client_id}/dynamics")
-def client_dynamics(client_id: int, db: Session = Depends(get_db)) -> dict:
+def client_dynamics(client_id: int, user: SignedIn, db: Session = Depends(get_db)) -> dict:
+    require_client_access(db, user, client_id)
     client = db.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
