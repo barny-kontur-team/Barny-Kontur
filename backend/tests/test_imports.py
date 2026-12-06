@@ -106,6 +106,29 @@ def test_h02_error_reports(api, number, reason, rows):
         assert db.scalar(select(func.count(ImportBatch.id))) == (1 if kind == "snapshots" else 0)
 
 
+def test_future_snapshot_is_rejected_before_writing(api):
+    client, sessions = api
+    assert upload(client, "clients", xlsx(CLIENT_HEADER, ("1000001", "7707083893", "Клиент"))).status_code == 200
+    source = xlsx(SNAPSHOT_HEADER, ("1000001", 30, 10))
+    future = {"day": "7777-06-07"}
+
+    preview = upload(client, "snapshots", source, preview=True, **future)
+    assert preview.status_code == 200
+    assert preview.json()["status"] == "REJECTED"
+    assert preview.json()["message"] == "Дата среза не может быть позже сегодняшней."
+
+    confirmation = upload(client, "snapshots", source, **future)
+    assert confirmation.status_code == 422
+    assert confirmation.json()["detail"] == preview.json()
+    with sessions() as db:
+        assert db.scalar(select(func.count(DocumentSnapshot.id))) == 0
+        assert db.scalar(select(func.count(ImportBatch.id))) == 1
+
+    assert upload(client, "snapshots", source).status_code == 200
+    with sessions() as db:
+        assert db.scalar(select(func.count(DocumentSnapshot.id))) == 1
+
+
 def test_two_anonymized_snapshots_preserve_history_and_reject_repeat(api):
     client, sessions = api
     clients = next(GOOD.glob("00_*.xlsx"))
