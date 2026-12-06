@@ -14,8 +14,8 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const detail = body && body.detail;
     const message = typeof detail === 'string' ? detail :
-      Array.isArray(detail) ? detail.map((entry) => entry.msg).join('; ') : 'Запрос не выполнен';
-    throw Object.assign(new Error(message), { status: response.status });
+      Array.isArray(detail) ? detail.map((entry) => entry.msg).join('; ') : detail?.message || 'Запрос не выполнен';
+    throw Object.assign(new Error(message), { status: response.status, detail });
   }
   return body;
 }
@@ -28,24 +28,38 @@ function send(method, path, payload) {
   });
 }
 
-export const api = {
-  users: () => request('/users'),
-  clients: () => request('/clients'),
-  work: () => request('/work'),
-  calls: (clientId) => request(`/clients/${clientId}/calls`),
-  take: (clientId, operatorId, takeover = false) =>
-    send('POST', `/clients/${clientId}/take`, { operator_id: operatorId, takeover }),
-  addCall: (clientId, payload) => send('POST', `/clients/${clientId}/calls`, payload),
-  importClients: (file) => {
-    const form = new FormData();
-    form.append('file', file);
-    return request('/imports/clients', { method: 'POST', body: form });
-  },
-  importSnapshot: (file, date, period) => {
-    const form = new FormData();
-    form.append('file', file);
+function sendImport(kind, file, { preview, sheet, date, period } = {}) {
+  const form = new FormData();
+  form.append('file', file);
+  if (preview) form.append('preview', 'true');
+  if (sheet) form.append('sheet_name', sheet);
+  if (kind === 'snapshots') {
     form.append('snapshot_date', date);
     form.append('reporting_period', period);
-    return request('/imports/snapshots', { method: 'POST', body: form });
-  },
+  }
+  return request('/imports/' + kind, { method: 'POST', body: form });
+}
+
+function scoped(path, listId) {
+  return listId ? `${path}?call_list_id=${listId}` : path;
+}
+
+export const api = {
+  users: () => request('/users'),
+  clients: (listId) => request(scoped('/clients', listId)),
+  work: (listId) => request(scoped('/work', listId)),
+  calls: (clientId, listId) => request(scoped(`/clients/${clientId}/calls`, listId)),
+  take: (clientId, operatorId, expectedOwner, listId) =>
+    send('POST', scoped(`/clients/${clientId}/take`, listId), {
+      operator_id: operatorId, takeover: expectedOwner != null, expected_operator_id: expectedOwner,
+    }),
+  imports: () => request('/imports'),
+  importDetails: (id) => request(`/imports/${id}`),
+  callLists: () => request('/call-lists'),
+  callList: (id) => request(`/call-lists/${id}`),
+  currentCallList: () => request('/call-lists/current'),
+  publishCallList: (period, snapshotIds, threshold) =>
+    send('POST', '/call-lists', { period, snapshot_ids: snapshotIds, threshold }),
+  addCall: (clientId, payload, listId) => send('POST', scoped(`/clients/${clientId}/calls`, listId), payload),
+  importFile: sendImport,
 };

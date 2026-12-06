@@ -31,7 +31,7 @@ def load_module(name, path):
     spec.loader.exec_module(mod)
     return mod
 
-def test_86_ds02_oracle_matches_backend_model():
+def test_ds02_oracle_differs_only_for_the_reclassified_novice():
     script=load_module('ds02_reference',ROOT/'scripts/h02/run_h02_check.py')
     wb=openpyxl.load_workbook(script.BOOK,data_only=True)
     clients=script.load_clients(wb)
@@ -40,7 +40,11 @@ def test_86_ds02_oracle_matches_backend_model():
     results=FeatureCalculator({k:Client(code=v.code,connect_date=v.connect_date,do_not_call=v.do_not_call,stage=v.stage) for k,v in clients.items()}).process(raw)
     r=script.check_4_oracle(results,clients,oracle)
     assert r['checked']==86
-    assert r['mismatches']==[]
+    # DS-02 predates the exclusive types and classified this novice as chronic.
+    assert r['mismatches'] == [
+        ('S003', '1000003', 'хронический', 'Нет', 'Да'),
+        ('S003', '1000003', 'категория', 'Новичок', 'Хронический'),
+    ]
 
 def test_51_client_markup_matches_with_display_convention():
     mod=load_module('markup_reference',ROOT/'scripts/h02/run_h02_markup.py')
@@ -105,6 +109,20 @@ def test_persisted_history_endpoint_and_duplicate_import():
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+def test_chronic_flag_applies_after_six_months():
+    code = "1000001"
+    client = Client(code=code, connect_date=date(2026, 4, 1), stage="Первый звонок")
+    snapshots = [
+        RawSlice("1", "I кв. 2026", date(2026, 5, 20), code, 20, 6),
+        RawSlice("2", "II кв. 2026", date(2026, 9, 30), code, 20, 5),
+        RawSlice("3", "II кв. 2026", date(2026, 10, 1), code, None, 4),
+    ]
+    first, before, boundary = FeatureCalculator({code: client}).process(snapshots)
+    assert (first.is_novice, first.is_chronic) == (True, False)
+    assert (before.is_novice, before.is_chronic) == (True, False)
+    assert (boundary.is_novice, boundary.is_chronic) == (False, True)
+
 
 def test_novice_flag_independent_from_badge():
     from dynamics.service import present

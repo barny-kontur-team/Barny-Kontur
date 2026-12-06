@@ -3,7 +3,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from models import Client as DbClient, DocumentSnapshot, WorkCycle
-from .features import Client, FeatureCalculator, RawSlice, NO_PREVIOUS, ALL_PASSED, FIRST_TIME, DECREASING, NOT_DECREASING, RECURRED
+from .features import Client, FeatureCalculator, RawSlice, NO_PREVIOUS, ALL_PASSED, FIRST_TIME, DECREASING, NOT_DECREASING, RECURRED, NOVICE, CHRONIC
 
 TO_CODE = {NO_PREVIOUS:"NO_COMPARISON", ALL_PASSED:"ALL_TRANSFERRED", FIRST_TIME:"FIRST_APPEARED", DECREASING:"DECREASING", NOT_DECREASING:"FLAT_OR_GROWING", RECURRED:"REAPPEARED"}
 TO_NAME = {v:k for k,v in TO_CODE.items()}
@@ -36,11 +36,52 @@ def recalculate_client(db: Session, client_id: int) -> int:
     db.flush()
     return len(result)
 
+def show_novice_badge(snapshot: DocumentSnapshot) -> bool:
+    return bool(snapshot.is_novice and snapshot.missing_documents > 0)
+
+
+def _effective_chronic(snapshot: DocumentSnapshot) -> bool:
+    # Old snapshots may still have both flags stored.
+    return bool(snapshot.is_chronic and not snapshot.is_novice)
+
+
+def client_types(client: DbClient, snapshot: DocumentSnapshot | None) -> list[str]:
+    types = []
+    if (client.client_type or "").strip().casefold() == "vip":
+        types.append("VIP")
+    if snapshot is not None:
+        if show_novice_badge(snapshot):
+            types.append(NOVICE)
+        elif _effective_chronic(snapshot):
+            types.append(CHRONIC)
+    return types
+
+
 def present(s: DocumentSnapshot) -> dict:
     name = TO_NAME.get(s.dynamics_code, NO_PREVIOUS)
+    novice_badge = show_novice_badge(s)
+    chronic = _effective_chronic(s)
+    # Legacy category for consumers of the original H-02 response.
     if s.dynamics_code == "NO_COMPARISON": category = "Нет сравнения"
     elif s.missing_percent is None: category = "Нет данных"
-    elif s.is_chronic: category = "Хронический"
-    elif s.is_novice and s.missing_documents > 0: category = "Новичок"
+    elif chronic: category = CHRONIC
+    elif novice_badge: category = NOVICE
     else: category = name
-    return {"snapshot_id":s.id,"reporting_period":s.reporting_period,"snapshot_date":s.snapshot_date.isoformat(),"total_documents":s.total_documents,"missing_documents":s.missing_documents,"missing_percent":s.missing_percent,"dynamics_code":s.dynamics_code,"dynamics_name":name,"is_novice":s.is_novice,"show_novice_badge":bool(s.is_novice and s.missing_documents>0),"is_chronic":s.is_chronic,"category":category}
+    return {
+        "snapshot_id": s.id, "reporting_period": s.reporting_period,
+        "snapshot_date": s.snapshot_date.isoformat(), "total_documents": s.total_documents,
+        "missing_documents": s.missing_documents, "missing_percent": s.missing_percent,
+        "dynamics_code": s.dynamics_code, "dynamics_name": name, "is_novice": s.is_novice,
+        "show_novice_badge": novice_badge, "is_chronic": chronic, "category": category,
+    }
+
+
+def present_imported_snapshot(snapshot: DocumentSnapshot, client: DbClient) -> dict:
+    details = present(snapshot)
+    return {
+        "snapshot_id": details["snapshot_id"],
+        "dynamics_code": details["dynamics_code"],
+        "dynamics_name": details["dynamics_name"],
+        "category": details["category"],
+        "client_types": client_types(client, snapshot),
+    }
