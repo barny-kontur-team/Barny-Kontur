@@ -10,7 +10,7 @@ function ClientLink({ client, open }) {
 
 function matches(client, { query = '', trend, type, tag }, snapshot = client.snapshots[0]) {
   const needle = query.trim().toLowerCase();
-  return (!needle || [client.name.toLowerCase(), client.id, client.inn].some((value) => value.includes(needle)))
+  return (!needle || [client.name, client.id, client.inn].some((value) => value.toLowerCase().includes(needle)))
     && (!trend || trend === snapshot?.trend)
     && (!type || client.types.includes(type))
     && (!tag || client.tags.includes(tag));
