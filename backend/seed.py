@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from getpass import getpass
+import os
 
 from sqlalchemy import select
 
+from auth import hash_password, verify_password
 from calls.service import CONTACT_CALL, STAGES, STAGE_CLOSED
 from db import SessionLocal, init_db
 from dynamics.service import recalculate_client
@@ -55,8 +58,10 @@ def demo_date(month_day: str) -> date:
     return date.fromisoformat("2026-" + month_day)
 
 
-def seed() -> tuple[int, int]:
+def seed(password: str) -> tuple[int, int]:
     """Добавляет отсутствующие записи набора в одной транзакции."""
+    if not 8 <= len(password) <= 256:
+        raise ValueError("Укажите пароль длиной от 8 до 256 символов.")
     init_db()
     with SessionLocal() as db:
         codes = [str(1000000 + index) for index in range(1, len(DEMO_CLIENTS) + 1)]
@@ -76,11 +81,15 @@ def seed() -> tuple[int, int]:
         for item in DEMO_USERS:
             user = db.scalar(select(AppUser).where(AppUser.login == item["login"]))
             if user is None:
-                user = AppUser(password_hash="demo-no-auth", is_active=True, **item)
+                user = AppUser(password_hash=hash_password(password), is_active=True, **item)
                 db.add(user)
                 new_users += 1
-            elif user.role != item["role"] or user.password_hash != "demo-no-auth" or not user.is_active:
+            elif user.role != item["role"] or user.full_name != item["full_name"] or not user.is_active:
                 raise ValueError("Тестовый логин уже занят или отключён: " + item["login"])
+            elif user.password_hash == "demo-no-auth":
+                user.password_hash = hash_password(password)
+            elif not verify_password(password, user.password_hash):
+                raise ValueError("Другой пароль уже задан для " + item["login"])
             users.append(user)
         db.flush()
 
@@ -132,7 +141,8 @@ def seed() -> tuple[int, int]:
 
 if __name__ == "__main__":
     try:
-        users, clients = seed()
+        password = os.getenv("BARNY_DEMO_PASSWORD")
+        users, clients = seed(password if password is not None else getpass("Пароль для демонстрационных аккаунтов: "))
     except ValueError as exc:
         raise SystemExit(f"Демонабор не загружен. {exc}") from None
     print(f"Добавлено пользователей: {users}. Добавлено клиентов: {clients}.")

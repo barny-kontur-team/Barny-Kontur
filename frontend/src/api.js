@@ -1,9 +1,14 @@
 // Тонкий слой над API. Все запросы идут на /api: в Docker их проксирует nginx,
 // при локальной разработке — Vite (см. vite.config.js).
 const BASE = '/api';
+let csrfToken = '';
 
 async function request(path, options = {}) {
-  const response = await fetch(BASE + path, options);
+  const headers = new Headers(options.headers);
+  if (csrfToken && options.method && options.method !== 'GET' && path !== '/auth/login') {
+    headers.set('X-CSRF-Token', csrfToken);
+  }
+  const response = await fetch(BASE + path, { ...options, headers });
   const text = await response.text();
   let body = null;
   try {
@@ -12,6 +17,10 @@ async function request(path, options = {}) {
     body = text;
   }
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith('/auth/')) {
+      csrfToken = '';
+      window.dispatchEvent(new Event('barny-session-ended'));
+    }
     const detail = body && body.detail;
     const message = typeof detail === 'string' ? detail :
       Array.isArray(detail) ? detail.map((entry) => entry.msg).join('; ') : detail?.message || 'Запрос не выполнен';
@@ -44,14 +53,25 @@ function scoped(path, listId) {
   return listId ? `${path}?call_list_id=${listId}` : path;
 }
 
+async function loadSession(result) {
+  const account = await result;
+  csrfToken = account.csrf_token;
+  return account;
+}
+
 export const api = {
-  users: () => request('/users'),
+  me: () => loadSession(request('/auth/me')),
+  login: (login, password) => loadSession(send('POST', '/auth/login', { login, password })),
+  async logout() {
+    await request('/auth/logout', { method: 'POST' });
+    csrfToken = '';
+  },
   clients: (listId) => request(scoped('/clients', listId)),
   work: (listId) => request(scoped('/work', listId)),
   calls: (clientId, listId) => request(scoped(`/clients/${clientId}/calls`, listId)),
-  take: (clientId, operatorId, expectedOwner, listId) =>
+  take: (clientId, expectedOwner, listId) =>
     send('POST', scoped(`/clients/${clientId}/take`, listId), {
-      operator_id: operatorId, takeover: expectedOwner != null, expected_operator_id: expectedOwner,
+      takeover: expectedOwner != null, expected_operator_id: expectedOwner,
     }),
   imports: () => request('/imports'),
   importDetails: (id) => request(`/imports/${id}`),

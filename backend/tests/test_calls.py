@@ -6,6 +6,10 @@ from datetime import date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+
+from auth import get_db as auth_db
+from models import CallList, CallListEntry
+from tests.credentials import add_admin, fixture_password_hash, sign_in
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -17,7 +21,7 @@ from calls.router import get_db
 from db import Base
 from dynamics.router import get_db as dynamics_db
 from main import app
-from models import AppUser, Client, DocumentSnapshot, WorkCycle
+from models import AppUser, Client, DocumentSnapshot, ImportBatch, WorkCycle
 
 
 @pytest.fixture()
@@ -42,10 +46,10 @@ def seed(db):
         kcr_code="1000001", inn="7701000001", organization_name="ООО «Тест»",
     )
     first = AppUser(
-        full_name="Оператор Один", login="op1", password_hash="x", role="OPERATOR",
+        full_name="Оператор Один", login="op1", password_hash=fixture_password_hash(), role="OPERATOR",
     )
     second = AppUser(
-        full_name="Оператор Два", login="op2", password_hash="x", role="OPERATOR",
+        full_name="Оператор Два", login="op2", password_hash=fixture_password_hash(), role="OPERATOR",
     )
     db.add_all([client, first, second])
     db.commit()
@@ -154,14 +158,28 @@ def test_unknown_client_and_operator(db, seed):
 # --- HTTP-слой -------------------------------------------------------------
 
 @pytest.fixture()
-def http(db):
+def http(db, seed):
     def override():
         yield db
 
-    app.dependency_overrides[get_db] = override
-    app.dependency_overrides[dynamics_db] = override
+    add_admin(db)
+    batch = ImportBatch(file_name="auth-fixture.xlsx", import_type="SNAPSHOTS", status="OK")
+    listing = CallList(reporting_period="2026-Q1", is_current=True)
+    db.add_all([batch, listing])
+    db.flush()
+    snapshot = DocumentSnapshot(
+        client_id=seed["client"], import_batch_id=batch.id, reporting_period="2026-Q1",
+        snapshot_date=date(2026, 4, 1), total_documents=20, missing_documents=5,
+    )
+    db.add(snapshot)
+    db.flush()
+    db.add(CallListEntry(list_id=listing.id, client_id=seed["client"], snapshot_id=snapshot.id))
+    db.commit()
+
+    app.dependency_overrides.update(dict.fromkeys((get_db, dynamics_db, auth_db), override))
     try:
         with TestClient(app) as client:
+            sign_in(client, "op1")
             yield client
     finally:
         app.dependency_overrides.clear()
@@ -170,12 +188,11 @@ def http(db):
 def test_http_take_call_and_history(http, seed):
     url = f"/api/clients/{seed['client']}"
 
-    response = http.post(f"{url}/take", json={"operator_id": seed["op1"]})
+    response = http.post(f"{url}/take", json={})
     assert response.status_code == 200
     assert response.json()["stage"] == "Первый звонок"
 
     response = http.post(f"{url}/calls", json={
-        "operator_id": seed["op1"],
         "promised_date": "2026-06-01",
         "result": "Дозвонились",
     })
@@ -192,13 +209,14 @@ def test_http_take_call_and_history(http, seed):
 
 def test_http_take_conflict_and_takeover(http, seed):
     url = f"/api/clients/{seed['client']}"
-    assert http.post(f"{url}/take", json={"operator_id": seed["op1"]}).status_code == 200
+    assert http.post(f"{url}/take", json={}).status_code == 200
 
-    response = http.post(f"{url}/take", json={"operator_id": seed["op2"]})
+    sign_in(http, "op2")
+    response = http.post(f"{url}/take", json={})
     assert response.status_code == 409
 
     response = http.post(f"{url}/take", json={
-        "operator_id": seed["op2"], "takeover": True,
+        "takeover": True, "expected_operator_id": seed["op1"],
     })
     assert response.status_code == 200
     assert response.json()["takeover"] is True
@@ -206,23 +224,23 @@ def test_http_take_conflict_and_takeover(http, seed):
 
 def test_http_call_requires_promised_date(http, seed):
     url = f"/api/clients/{seed['client']}"
-    assert http.post(f"{url}/take", json={"operator_id": seed["op1"]}).status_code == 200
-    response = http.post(f"{url}/calls", json={"operator_id": seed["op1"]})
+    assert http.post(f"{url}/take", json={}).status_code == 200
+    response = http.post(f"{url}/calls", json={})
     assert response.status_code == 422
 
 
 def test_http_call_without_take_returns_409(http, seed):
     response = http.post(f"/api/clients/{seed['client']}/calls", json={
-        "operator_id": seed["op1"], "promised_date": "2026-06-01",
+        "promised_date": "2026-06-01",
     })
     assert response.status_code == 409
 
 
 def test_http_work_and_users(http, seed):
     url = f"/api/clients/{seed['client']}"
-    assert http.post(f"{url}/take", json={"operator_id": seed["op1"]}).status_code == 200
+    assert http.post(f"{url}/take", json={}).status_code == 200
     assert http.post(f"{url}/calls", json={
-        "operator_id": seed["op1"], "promised_date": "2026-06-01", "result": "Дозвонились",
+        "promised_date": "2026-06-01", "result": "Дозвонились",
     }).status_code == 201
 
     work = http.get("/api/work").json()["work"]
@@ -231,15 +249,15 @@ def test_http_work_and_users(http, seed):
     assert work[0]["operator_name"] == "Оператор Один"
     assert work[0]["last_call"]["promised_date"] == "2026-06-01"
 
+    sign_in(http, "admin")
     users = http.get("/api/users").json()["users"]
     assert {"op1", "op2"} <= {user["login"] for user in users}
 
 
 def test_call_can_close_cycle(http, seed):
     url = f"/api/clients/{seed['client']}"
-    assert http.post(f"{url}/take", json={"operator_id": seed["op1"]}).status_code == 200
+    assert http.post(f"{url}/take", json={}).status_code == 200
     response = http.post(f"{url}/calls", json={
-        "operator_id": seed["op1"],
         "promised_date": "2026-06-01",
         "stage": "Работа завершена",
     })

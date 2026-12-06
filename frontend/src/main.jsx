@@ -10,7 +10,6 @@ import { api } from './api';
 import { stages } from './demo';
 import { periodKey } from './periods';
 
-const password = 'demo1234';
 const roleLabel = { ADMIN: 'Администратор', OPERATOR: 'Оператор' };
 const menus = [
   ['clients', 'Клиенты'],
@@ -84,27 +83,24 @@ function toClient(item, work, previous, workSnapshotId) {
   };
 }
 
-function Login({ onLogin, users, bootError, retry }) {
+function Login({ onLogin, bootError, booting, retry }) {
   const [login, setLogin] = useState('');
   const [secret, setSecret] = useState('');
-  const [demoLogin, setDemoLogin] = useState('');
   const [error, setError] = useState('');
-  const account = users.find((item) => item.login === demoLogin) || users[0];
+  const [busy, setBusy] = useState(false);
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault();
-    const entered = login.trim().toLowerCase();
-    const match = users.find((user) => user.login.toLowerCase() === entered);
-    if (!match || secret !== password) {
-      setError('Неверная почта или пароль.');
-      return;
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      onLogin(await api.login(login.trim(), secret));
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
     }
-    onLogin({
-      id: match.id,
-      name: match.full_name,
-      role: match.role.toLowerCase(),
-      label: roleLabel[match.role] || match.role,
-    });
   }
 
   return <main className="login">
@@ -119,16 +115,7 @@ function Login({ onLogin, users, bootError, retry }) {
         {bootError && <div className="notice red" role="alert">Сервис недоступен: {bootError} <Button onClick={retry}>Повторить</Button></div>}
         <Field label="Почта"><input autoComplete="username" placeholder="Введите логин" value={login} onChange={(event) => { setLogin(event.target.value); setError(''); }} required /></Field>
         <Field label="Пароль" error={error}><input type="password" autoComplete="current-password" value={secret} onChange={(event) => { setSecret(event.target.value); setError(''); }} required /></Field>
-        <Button type="submit" primary disabled={!users.length}>Войти</Button>
-        <div className="inset stack">
-          <Field label="Демонстрационная учётная запись">
-            <select value={account?.login || ''} onChange={(event) => setDemoLogin(event.target.value)} disabled={!users.length}>
-              {users.map((item) => <option key={item.id} value={item.login}>{item.full_name} · {roleLabel[item.role]}</option>)}
-            </select>
-          </Field>
-          <p>{account ? account.login : 'пользователи не загружены'} · пароль {password}</p>
-          <Button disabled={!account} onClick={() => { if (account) { setLogin(account.login); setSecret(password); setError(''); } }}>Подставить демоданные</Button>
-        </div>
+        <Button type="submit" primary disabled={busy || booting}>{busy ? 'Входим…' : 'Войти'}</Button>
       </form>
     </section>
   </main>;
@@ -136,7 +123,8 @@ function Login({ onLogin, users, bootError, retry }) {
 
 function App() {
   const [user, setUser] = useState(null);
-  const [users, setUsers] = useState([]);
+  const [booting, setBooting] = useState(true);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [bootError, setBootError] = useState('');
   const [data, setData] = useState({ clients: [], callList: null });
   const [loading, setLoading] = useState(false);
@@ -151,13 +139,42 @@ function App() {
   const [help, setHelp] = useState(false);
   const [historyState, setHistoryState] = useState({});
 
-  const loadUsers = useCallback(() => {
-    setBootError('');
-    api.users().then((response) => setUsers(response.users)).catch((error) => setBootError(error.message));
-  }, []);
-  useEffect(loadUsers, [loadUsers]);
-
   const requestId = useRef(0);
+  const onLogin = useCallback((account) => {
+    const role = account.role.toLowerCase();
+    setUser({ id: account.id, name: account.full_name, role, label: roleLabel[account.role] });
+    setPage(role === 'admin' ? 'clients' : 'today');
+    setBootError('');
+  }, []);
+
+  const resetSession = useCallback(() => {
+    requestId.current++;
+    setUser(null);
+    setImported(null);
+    setData({ clients: [], callList: null });
+    setHistoryState({});
+    setDataError('');
+    setNotice(null);
+    setHelp(false);
+  }, []);
+
+  const restore = useCallback(async () => {
+    setBootError('');
+    setBooting(true);
+    try {
+      onLogin(await api.me());
+    } catch (failure) {
+      if (failure.status !== 401) setBootError(failure.message);
+    } finally {
+      setBooting(false);
+    }
+  }, [onLogin]);
+  useEffect(() => { void restore(); }, [restore]);
+  useEffect(() => {
+    window.addEventListener('barny-session-ended', resetSession);
+    return () => window.removeEventListener('barny-session-ended', resetSession);
+  }, [resetSession]);
+
   const refresh = useCallback(async () => {
     if (!user) return;
     const id = ++requestId.current;
@@ -214,13 +231,21 @@ function App() {
     }
   };
 
+  async function logout() {
+    setLoggingOut(true);
+    try {
+      await api.logout();
+      resetSession();
+    } catch (failure) {
+      if (failure.status === 401) resetSession();
+      else notify(failure.message, true);
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
   if (!user) {
-    return <Login
-      users={users}
-      bootError={bootError}
-      retry={loadUsers}
-      onLogin={(account) => { setUser(account); nav(account.role === 'admin' ? 'clients' : 'today'); }}
-    />;
+    return <Login booting={booting} bootError={bootError} retry={restore} onLogin={onLogin} />;
   }
 
   const admin = user.role === 'admin';
@@ -239,7 +264,7 @@ function App() {
     const target = data.clients.find((item) => item.id === id);
     if (!target || admin || !data.callList) return;
     try {
-      await api.take(target.dbId, user.id, expectedOwner, data.callList.id);
+      await api.take(target.dbId, expectedOwner, data.callList.id);
       await refresh();
       notify(expectedOwner ? 'Вы стали ответственным за клиента' : 'Клиент взят в работу');
     } catch (error) {
@@ -257,7 +282,6 @@ function App() {
     if (!client || admin || client.ownerId !== user.id) return false;
     try {
       await api.addCall(client.dbId, {
-        operator_id: user.id,
         promised_date: form.due,
         result: form.result || null,
         comment: [form.agreement, form.comment].filter(Boolean).join(' · ') || null,
@@ -294,9 +318,8 @@ function App() {
         {menus.filter(([id]) => admin ? id !== 'today' : id === 'today').map(([id, label]) => <button key={id} type="button"
           className={page === id || (page === 'client' && back === id) ? 'active' : ''} aria-current={page === id ? 'page' : undefined} onClick={() => { if (id === 'clients') setImported(null); nav(id); }}>{label}</button>)}
       </nav>
-      <div className="profile"><strong>{user.name}</strong><span>{user.label}</span><button className="text-button" type="button" onClick={() => { requestId.current++;
-        setNotice(null); setUser(null); setImported(null);
-        setData({ clients: [], callList: null }); setHistoryState({}); setDataError(''); }}>Выйти</button></div>
+      <div className="profile"><strong>{user.name}</strong><span>{user.label}</span>
+        <button className="text-button" type="button" disabled={loggingOut} onClick={logout}>Выйти</button></div>
     </aside>
     <main className="main">
       <header className="topbar">
@@ -341,7 +364,7 @@ function App() {
     {notice && <div className="toast" role="status"><Badge tone={notice.error ? "red" : "green"}>{notice.error ? "Ошибка" : "Готово"}</Badge><strong>{notice.message}</strong></div>}
     {help && <Panel title="Помощь" modal onClose={() => setHelp(false)}>
       <p>{admin ? 'Начните с загрузки Excel или откройте список клиентов, чтобы подготовить обзвон.' : 'Откройте «Клиенты в работе», возьмите клиента и запишите результат контакта в карточке.'}</p>
-      <p>Клиенты, срезы и звонки сохраняются в базе. ИИ-помощник, претензии и вход работают в деморежиме.</p>
+      <p>Клиенты, срезы и звонки сохраняются в базе. ИИ-помощник и претензии работают в деморежиме.</p>
       <div className="actions"><Button primary onClick={() => setHelp(false)}>Понятно</Button></div>
     </Panel>}
   </div>;
