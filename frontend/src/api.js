@@ -1,9 +1,25 @@
 // Тонкий слой над API. Все запросы идут на /api: в Docker их проксирует nginx,
 // при локальной разработке — Vite (см. vite.config.js).
+//
+// Спринт 4: вход серверный. Токен сессии хранится в localStorage и передаётся
+// в заголовке Authorization — роль и пользователь определяются на сервере.
 const BASE = '/api';
+const TOKEN_KEY = 'kcr_token';
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY) || '';
+export const setToken = (token) => {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+};
 
 async function request(path, options = {}) {
-  const response = await fetch(BASE + path, options);
+  const token = getToken();
+  const headers = { ...(options.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (options.body && !(options.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const response = await fetch(BASE + path, { ...options, headers });
   const text = await response.text();
   let body = null;
   try {
@@ -14,8 +30,8 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const detail = body && body.detail;
     const message = typeof detail === 'string' ? detail :
-      Array.isArray(detail) ? detail.map((entry) => entry.msg).join('; ') : detail?.message || 'Запрос не выполнен';
-    throw Object.assign(new Error(message), { status: response.status, detail });
+      Array.isArray(detail) ? detail.map((entry) => entry.msg).join('; ') : 'Запрос не выполнен';
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return body;
 }
@@ -23,43 +39,39 @@ async function request(path, options = {}) {
 function send(method, path, payload) {
   return request(path, {
     method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: payload === undefined ? undefined : JSON.stringify(payload),
   });
 }
 
-function sendImport(kind, file, { preview, sheet, date, period } = {}) {
-  const form = new FormData();
-  form.append('file', file);
-  if (preview) form.append('preview', 'true');
-  if (sheet) form.append('sheet_name', sheet);
-  if (kind === 'snapshots') {
+export const api = {
+  getToken,
+  login: (loginValue, password) => request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ login: loginValue, password }),
+  }).then((session) => {
+    setToken(session.token);
+    return session;
+  }),
+  logout: () => request('/auth/logout', { method: 'POST' }).finally(() => setToken('')),
+  me: () => request('/auth/me'),
+  users: () => request('/users'),
+  clients: () => request('/clients'),
+  work: () => request('/work'),
+  imports: () => request('/imports'),
+  calls: (clientId) => request(`/clients/${clientId}/calls`),
+  take: (clientId, takeover = false) =>
+    send('POST', `/clients/${clientId}/take`, { takeover }),
+  addCall: (clientId, payload) => send('POST', `/clients/${clientId}/calls`, payload),
+  importClients: (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request('/imports/clients', { method: 'POST', body: form });
+  },
+  importSnapshot: (file, date, period) => {
+    const form = new FormData();
+    form.append('file', file);
     form.append('snapshot_date', date);
     form.append('reporting_period', period);
-  }
-  return request('/imports/' + kind, { method: 'POST', body: form });
-}
-
-function scoped(path, listId) {
-  return listId ? `${path}?call_list_id=${listId}` : path;
-}
-
-export const api = {
-  users: () => request('/users'),
-  clients: (listId) => request(scoped('/clients', listId)),
-  work: (listId) => request(scoped('/work', listId)),
-  calls: (clientId, listId) => request(scoped(`/clients/${clientId}/calls`, listId)),
-  take: (clientId, operatorId, expectedOwner, listId) =>
-    send('POST', scoped(`/clients/${clientId}/take`, listId), {
-      operator_id: operatorId, takeover: expectedOwner != null, expected_operator_id: expectedOwner,
-    }),
-  imports: () => request('/imports'),
-  importDetails: (id) => request(`/imports/${id}`),
-  callLists: () => request('/call-lists'),
-  callList: (id) => request(`/call-lists/${id}`),
-  currentCallList: () => request('/call-lists/current'),
-  publishCallList: (period, snapshotIds, threshold) =>
-    send('POST', '/call-lists', { period, snapshot_ids: snapshotIds, threshold }),
-  addCall: (clientId, payload, listId) => send('POST', scoped(`/clients/${clientId}/calls`, listId), payload),
-  importFile: sendImport,
+    return request('/imports/snapshots', { method: 'POST', body: form });
+  },
 };

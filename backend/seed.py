@@ -5,14 +5,19 @@
 """
 from __future__ import annotations
 
+import os
+
 from datetime import date, datetime, time
 
 from sqlalchemy import select
 
+from auth.service import hash_password, verify_password
 from calls.service import CONTACT_CALL, STAGES, STAGE_CLOSED
 from db import SessionLocal, init_db
 from dynamics.service import recalculate_client
 from models import AppUser, Client, Communication, DocumentSnapshot, ImportBatch, WorkCycle
+
+DEMO_PASSWORD = os.getenv("KCR_DEMO_PASSWORD", "demo1234")
 
 DEMO_USERS = (
     {"full_name": "Елена Соколова", "login": "admin@example.test", "role": "ADMIN"},
@@ -73,14 +78,19 @@ def seed() -> tuple[int, int]:
 
         users = []
         new_users = 0
+        password_hash = hash_password(DEMO_PASSWORD)
         for item in DEMO_USERS:
             user = db.scalar(select(AppUser).where(AppUser.login == item["login"]))
             if user is None:
-                user = AppUser(password_hash="demo-no-auth", is_active=True, **item)
+                user = AppUser(password_hash=password_hash, is_active=True, **item)
                 db.add(user)
                 new_users += 1
-            elif user.role != item["role"] or user.password_hash != "demo-no-auth" or not user.is_active:
+            elif user.role != item["role"] or not user.is_active:
                 raise ValueError("Тестовый логин уже занят или отключён: " + item["login"])
+            elif not verify_password(DEMO_PASSWORD, user.password_hash):
+                # Демонстрационный набор владеет этими логинами: пароль сверяем
+                # с актуальным демопаролем и при расхождении обновляем хэш.
+                user.password_hash = password_hash
             users.append(user)
         db.flush()
 

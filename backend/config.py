@@ -13,6 +13,9 @@ class Settings:
             # в docker-compose задаётся PostgreSQL
             "sqlite:///./kcr.db",
         )
+        # Спринт 4: серверный вход. Срок жизни сессии и имя cookie.
+        self.session_ttl_hours: float = float(os.getenv("KCR_SESSION_TTL_HOURS", "12"))
+        self.session_cookie: str = "kcr_session"
 
 
 settings = Settings()

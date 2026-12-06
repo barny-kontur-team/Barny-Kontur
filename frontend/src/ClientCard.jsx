@@ -1,11 +1,9 @@
 import { useState } from 'react';
-import { TakeDialog } from './ClientScreens';
-import { documentCount, documentPercent } from './periods';
-import { Badge, Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel } from './ui';
+import { Badge, Button, Field, Metric, Panel, Select } from './ui';
 import { canCall, dateStatus, dateText, recommendation, stages, today } from './demo';
 
 function CallForm({ client, close, onSave }) {
-  const [form, setForm] = useState({ result: 'Дозвонились', comment: '', agreement: '', due: '', stage: client.stage, backdated: false, date: '' });
+  const [form, setForm] = useState({ result: 'Дозвонились', comment: '', agreement: '', due: '', next: client.next, stage: client.stage, backdated: false, date: '' });
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const set = (key, value) => {
@@ -33,9 +31,12 @@ function CallForm({ client, close, onSave }) {
       <Field label="Результат контакта"><Select value={form.result} onChange={(value) => set('result', value)} options={['Дозвонились', 'Не дозвонились', 'Отказ']} /></Field>
       <Field label="Комментарий"><textarea rows="2" value={form.comment} onChange={(event) => set('comment', event.target.value)} /></Field>
       <Field label="Договорённость"><input value={form.agreement} onChange={(event) => set('agreement', event.target.value)} /></Field>
-      <h3>Договорённость о документах</h3>
-      <Field label="Обещанный срок *" error={errors.due}><input aria-invalid={!!errors.due} required type="date" value={form.due} onChange={(event) => set('due', event.target.value)} /></Field>
-      <Field label="Следующий этап"><Select value={form.stage} onChange={(value) => set('stage', value)} options={stages} formatOption={stageLabel} /></Field>
+      <h3>Следующие шаги</h3>
+      <div className="two-fields">
+        <Field label="Обещанный срок *" error={errors.due}><input aria-invalid={!!errors.due} required type="date" value={form.due} onChange={(event) => set('due', event.target.value)} /></Field>
+        <Field label="Следующий контакт · демо"><input type="date" value={form.next} onChange={(event) => set('next', event.target.value)} /></Field>
+      </div>
+      <Field label="Следующий этап"><Select value={form.stage} onChange={(value) => set('stage', value)} options={stages} /></Field>
       <label className="switch"><input type="checkbox" checked={form.backdated} onChange={(event) => {
         set('backdated', event.target.checked);
         if (!event.target.checked) setErrors((previous) => ({ ...previous, date: undefined }));
@@ -65,27 +66,26 @@ function ClaimForm({ client, close, save }) {
   </Panel>;
 }
 
-export default function ClientCard({ client, user, save, take, claim, historyState, retryHistory }) {
+export default function ClientCard({ client, user, save, assign, take, claim, historyState, retryHistory, operators = [] }) {
   const [panel, setPanel] = useState('');
+  const [owner, setOwner] = useState(client.owner || operators[0] || '');
   const close = () => setPanel('');
-  const snapshot = client.workSnapshot || client.snapshots[0];
+  const snapshot = client.snapshots[0];
   const last = client.calls[0];
   const admin = user.role === 'admin';
   const mayRecord = !admin && client.ownerId === user.id && canCall(client, 0);
+  // Осознанный перехват — отдельное действие со подтверждением (T-05)
+  const mayTakeover = !admin && client.owner && client.ownerId !== user.id && client.queued;
   const events = [...client.snapshots.map((item) => ({ ...item, kind: 'snapshot' })),
     ...client.calls.map((item) => ({ ...item, kind: 'call' }))]
     .sort((a, b) => b.date.localeCompare(a.date) || Number(b.kind === 'call') - Number(a.kind === 'call'));
   return <div className="stack">
-    <dl className="card client-overview">
-      <div><dt className="muted">Тип клиента</dt><dd><ClientTypes types={client.types} /></dd></div>
-      <div><dt className="muted">Этап работы</dt><dd>{stageLabel(client.stage)}</dd></div>
-      <div><dt className="muted">Ответственный</dt><dd>{client.owner || 'Не назначен'}</dd></div>
-      <div><dt className="muted">Ограничение обзвона</dt><dd><CallRestriction tags={client.tags} /></dd></div>
-    </dl>
+    <div className="row wrap badges">{client.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}<Badge>{client.stage}</Badge>{client.owner && client.stage !== stages[5] && <Badge tone="amber">{'В работе: ' + client.owner}</Badge>}</div>
     <div className="metrics compact">
-      <Metric label="Не передано" value={documentCount(snapshot)} note={documentPercent(snapshot) + ' · ' + snapshot.trend} />
-      <Metric label="Прошлый срез" value={documentCount(client.snapshots[1])} />
+      <Metric label="Не передано" value={snapshot.missing + ' из ' + snapshot.total} note={snapshot.trend} />
+      <Metric label="Прошлый срез" value={client.snapshots[1] ? client.snapshots[1].missing + ' из ' + client.snapshots[1].total : '—'} />
       <Metric label="Обещанный срок" value={dateText(client.due)} note={dateStatus(client.due)} />
+      <Metric label="Следующий контакт · демо" value={dateText(client.next)} note={dateStatus(client.next)} />
     </div>
     <div className="split card-split">
       <div className="stack">
@@ -93,10 +93,10 @@ export default function ClientCard({ client, user, save, take, claim, historySta
         <section className="card"><h2>История клиента</h2>
           {historyState?.loading && <p>Обновляем историю звонков…</p>}
           {historyState?.error && <div className="notice red" role="alert">{historyState.error} <Button onClick={retryHistory}>Повторить</Button></div>}
-          <ul className="timeline">{events.map((event) => <li key={event.kind + '-' + (event.id ?? event.date)}>
-            <strong>{dateText(event.date)}{event.time && ' · ' + event.time} · {event.kind === 'call' ? 'Звонок' : 'Срез'}{event.period && ' · ' + event.period}</strong>
+          <ul className="timeline">{events.map((event) => <li key={event.id || 'snapshot-' + event.date}>
+            <strong>{dateText(event.date)}{event.time && ' · ' + event.time} · {event.kind === 'call' ? 'Звонок' : 'Срез'}</strong>
             {event.kind === 'call' ? <><p>{event.result} · {event.author}</p>{event.agreement && <p>{event.agreement}</p>}{event.comment && <p>{event.comment}</p>}<p>Обещанный срок: {dateText(event.due)}</p></> :
-              <p>{documentCount(event)} не передано · {event.trend}</p>}
+              <p>{event.missing} из {event.total} не передано · {event.trend}</p>}
           </li>)}</ul>
         </section>
       </div>
@@ -104,9 +104,11 @@ export default function ClientCard({ client, user, save, take, claim, historySta
         <section className="card"><h2>Сводка перед звонком</h2><p>{recommendation(client)}</p><Button disabled={historyState?.loading || !!historyState?.error} onClick={() => setPanel('summary')}>Сводка ИИ · демо</Button></section>
         <section className="card"><h2>Действия</h2><div className="row wrap">
           {!admin && <Button primary disabled={!mayRecord} onClick={() => setPanel('call')}>Зафиксировать звонок</Button>}
-          {!admin && client.ownerId !== user.id && canCall(client, 0) && <Button onClick={() => setPanel('take')}>{client.ownerId ? 'Перехватить' : 'Взять в работу'}</Button>}
-          {admin && <Button onClick={() => setPanel('claim')}>Добавить претензию</Button>}
-        </div>{!admin && client.ownerId && client.ownerId !== user.id && <p>Ответственный — {client.owner}.</p>}
+          {!admin && !client.owner && canCall(client) && <Button onClick={() => setPanel('take')}>Взять в работу</Button>}
+          {!admin && mayTakeover && <Button onClick={() => setPanel('takeover')}>Перехватить в работу</Button>}
+          {admin && <><Button onClick={() => { setOwner(client.owner || operators[0] || ''); setPanel('owner'); }}>{client.owner ? 'Переназначить' : 'Назначить'}</Button><Button onClick={() => setPanel('claim')}>Добавить претензию</Button></>}
+        </div>{!admin && mayTakeover && <p>Ответственный — {client.owner}. Перехват отдельным действием: клиент закрепится за вами, а у коллеги будет снят.</p>}
+          {!admin && !mayTakeover && client.owner && client.ownerId !== user.id && <p>Ответственный — {client.owner}. Переназначение доступно администратору.</p>}
           {!canCall(client, 0) && <p>{recommendation(client)}</p>}</section>
         <section className="card"><h2>Претензии и санкции · демо</h2>{client.claims.length ? client.claims.map((item, index) => <div className="inset" key={index}><strong>{item.number} · {dateText(item.date)}</strong><p>{item.status}. {item.sanction || 'Санкции не применены.'}</p></div>) : <p>Демонстрационных претензий нет.</p>}</section>
         <section className="card recommendation"><h2>Рекомендуемое действие</h2><p>{recommendation(client)}</p></section>
@@ -115,9 +117,18 @@ export default function ClientCard({ client, user, save, take, claim, historySta
     {panel === 'call' && <CallForm client={client} close={close} onSave={save} />}
     {panel === 'claim' && admin && <ClaimForm client={client} close={close} save={(value) => { claim(value); close(); }} />}
     {panel === 'summary' && <Panel title="Сводка ИИ" subtitle={client.name} onClose={close}>
-      <div className="stack"><Badge>Только для чтения · демо</Badge><div className="inset"><h3>Кратко о клиенте</h3><p>{documentCount(snapshot)} документов не передано.</p><p>{last ? 'Последний звонок: ' + dateText(last.date) + '. ' + (last.agreement || '') : 'Звонки пока не зафиксированы.'}</p><p>Обещанный срок: {dateText(client.due)}</p></div>
+      <div className="stack"><Badge>Только для чтения · демо</Badge><div className="inset"><h3>Кратко о клиенте</h3><p>{snapshot.missing} из {snapshot.total} документов не передано.</p><p>{last ? 'Последний звонок: ' + dateText(last.date) + '. ' + (last.agreement || '') : 'Звонки пока не зафиксированы.'}</p><p>Обещанный срок: {dateText(client.due)}</p></div>
         <div className="card"><h3>Следующее действие</h3><p>{recommendation(client)}</p></div></div>
     </Panel>}
-    {panel === 'take' && !admin && <TakeDialog client={client} onTake={take} onClose={close} />}
+    {panel === 'owner' && admin && <Panel title={client.owner ? 'Переназначить клиента' : 'Назначить оператора'} subtitle={client.name} onClose={close}>
+      {client.owner && <p>Текущий ответственный — {client.owner}.</p>}
+      <Field label="Новый ответственный"><Select value={owner} onChange={setOwner} options={operators} /></Field>
+      <div className="actions"><Button onClick={close}>Отмена</Button><Button primary disabled={owner === client.owner} onClick={() => { assign(owner); close(); }}>Подтвердить</Button></div>
+    </Panel>}
+    {panel === 'take' && <Panel modal title="Взять в работу" subtitle={client.name} onClose={close}><p>Клиент закрепится за вами после подтверждения.</p><div className="actions"><Button onClick={close}>Отмена</Button><Button primary onClick={() => { take(client.id); close(); }}>Подтвердить</Button></div></Panel>}
+    {panel === 'takeover' && <Panel modal title="Перехватить клиента" subtitle={client.name} onClose={close}>
+      <p>Сейчас клиента ведёт {client.owner}. После подтверждения он будет закреплён за вами, а у коллеги снят.</p>
+      <div className="actions"><Button onClick={close}>Отмена</Button><Button primary onClick={() => { take(client.id, true); close(); }}>Перехватить</Button></div>
+    </Panel>}
   </div>;
 }

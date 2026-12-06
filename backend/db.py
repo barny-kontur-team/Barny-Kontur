@@ -31,3 +31,9 @@ def check_db() -> str:
         return "ok"
     except Exception:  # noqa: BLE001 — health не должен падать
         return "down"
+
+
+def get_db():
+    """Сессия базы для зависимостей FastAPI (общая для модулей)."""
+    with SessionLocal() as db:
+        yield db

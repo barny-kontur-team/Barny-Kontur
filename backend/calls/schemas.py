@@ -1,4 +1,8 @@
-"""Схемы запросов и ответов модуля звонков."""
+"""Схемы запросов и ответов модуля звонков.
+
+Спринт 4: оператор больше не передаётся в теле запроса — сервер берёт
+его из авторизованной сессии (T-08), подмена невозможна.
+"""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -7,17 +11,14 @@ from pydantic import BaseModel, Field
 
 
 class TakeRequest(BaseModel):
-    """Кто берёт клиента. `takeover=True` — забрать у коллеги."""
+    """Взять клиента в работу. `takeover=True` — осознанный перехват у коллеги."""
 
-    operator_id: int = Field(gt=0)
     takeover: bool = False
-    expected_operator_id: int | None = Field(default=None, gt=0)
 
 
 class CallRequest(BaseModel):
     """Событие звонка. Срок клиента (`promised_date`) обязателен."""
 
-    operator_id: int = Field(gt=0)
     promised_date: date
     result: str | None = Field(default=None, max_length=100)
     comment: str | None = None

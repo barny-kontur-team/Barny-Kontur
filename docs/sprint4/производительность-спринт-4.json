@@ -1,0 +1,58 @@
+{
+  "task": "SPR1-2: обезличенный набор и замеры производительности",
+  "conditions": {
+    "platform": "Linux 5.10.134-013.15.kangaroo.al8.x86_64 (x86_64)",
+    "python": "3.12.16",
+    "cpu_cores": 2,
+    "db": "sqlite 3.53.1, файловая база во временной папке",
+    "app_version": "0.4.0-sprint4 (коммит b3ce36ff)",
+    "dataset": {
+      "clients": {
+        "file": "Клиенты_6000.xlsx",
+        "size_kb": 277.9
+      },
+      "slice1": {
+        "file": "Срез1_3000_2026-04-20.xlsx",
+        "size_kb": 56.4
+      },
+      "slice2": {
+        "file": "Срез2_3000_2026-05-18.xlsx",
+        "size_kb": 56.2
+      }
+    },
+    "measured_at": "2026-12-03T16:36:41+00:00"
+  },
+  "measurements": {
+    "login_s": 0.05784230300014315,
+    "import_clients_s": 0.865781920000245,
+    "import_clients_rows": 6000,
+    "import_slice1_s": 2.994414390000202,
+    "import_slice1_rows": 3000,
+    "table_open_s": 0.22238283099977707,
+    "table_clients": 6020,
+    "admin_flow_to_list_s": 4.140421444000367,
+    "import_slice2_recalc_s": 3.006273577000229,
+    "import_slice2_rows": 3000,
+    "import_slice2_recalculated_clients": 3000,
+    "table_open_after_slice2_s": 0.2976212859998668,
+    "history_check": {
+      "sample_checked": 50,
+      "sample_total": 50,
+      "broken_examples": [],
+      "ok": true,
+      "snapshot_rows_in_table": 6034
+    }
+  },
+  "targets": {
+    "table_open_s": 5,
+    "recalc_s": 60,
+    "admin_flow_min": 15
+  },
+  "verdict": {
+    "table_open_ok": true,
+    "table_open_after_slice2_ok": true,
+    "recalc_ok": true,
+    "admin_flow_ok": true,
+    "history_ok": true
+  }
+}

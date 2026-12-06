@@ -1,0 +1,169 @@
+{
+  "task": "SPR1-1: серверный вход, права, T-05 и T-08",
+  "conditions": {
+    "platform": "Linux 5.10.134-013.15.kangaroo.al8.x86_64 (x86_64)",
+    "python": "3.12.16",
+    "cpu_cores": 2,
+    "db": "sqlite 3.53.1, файловая база во временной папке",
+    "app_version": "0.4.0-sprint4 (коммит b3ce36ff)",
+    "measured_at": "2026-12-03T16:38:14+00:00"
+  },
+  "t05": {
+    "rounds": 50,
+    "operators_per_round": 10,
+    "rounds_one_operator": 50,
+    "takeover_available": true,
+    "anomalies": []
+  },
+  "t08": {
+    "requests": [
+      {
+        "request": "Список пользователей (логины, роли)",
+        "method": "GET",
+        "path": "/api/users",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "История загрузок",
+        "method": "GET",
+        "path": "/api/imports",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Импорт справочника клиентов",
+        "method": "POST",
+        "path": "/api/imports/clients",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Импорт среза",
+        "method": "POST",
+        "path": "/api/imports/snapshots",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "ИИ-помощник: выборка по словам",
+        "method": "POST",
+        "path": "/api/clients/search",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "ИИ-помощник: сводка по клиенту пула",
+        "method": "POST",
+        "path": "/api/clients/21/summary",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Динамика клиента вне пула",
+        "method": "GET",
+        "path": "/api/clients/22/dynamics",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Звонки клиента вне пула",
+        "method": "GET",
+        "path": "/api/clients/22/calls",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Ответственный клиента вне пула",
+        "method": "GET",
+        "path": "/api/clients/22/work",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Взятие клиента вне пула",
+        "method": "POST",
+        "path": "/api/clients/22/take",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Перехват клиента вне пула",
+        "method": "POST",
+        "path": "/api/clients/22/take",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Звонок по клиенту вне пула",
+        "method": "POST",
+        "path": "/api/clients/22/calls",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Список клиентов без сессии",
+        "method": "GET",
+        "path": "/api/clients",
+        "status": 401,
+        "passed": false
+      },
+      {
+        "request": "Список клиентов с поддельным токеном",
+        "method": "GET",
+        "path": "/api/clients",
+        "status": 401,
+        "passed": false
+      },
+      {
+        "request": "Список клиентов с истёкшей сессией",
+        "method": "GET",
+        "path": "/api/clients",
+        "status": 401,
+        "passed": false
+      },
+      {
+        "request": "Список клиентов с отозванной сессией",
+        "method": "GET",
+        "path": "/api/clients",
+        "status": 401,
+        "passed": false
+      },
+      {
+        "request": "Вход с неверным паролем",
+        "method": "POST",
+        "path": "/api/auth/login",
+        "status": 401,
+        "passed": false
+      },
+      {
+        "request": "Вход с неизвестным логином",
+        "method": "POST",
+        "path": "/api/auth/login",
+        "status": 401,
+        "passed": false
+      },
+      {
+        "request": "Вход отключённой учётной записи",
+        "method": "POST",
+        "path": "/api/auth/login",
+        "status": 403,
+        "passed": false
+      },
+      {
+        "request": "Запрос под сессией отключённого пользователя",
+        "method": "GET",
+        "path": "/api/users",
+        "status": 401,
+        "passed": false
+      }
+    ],
+    "total": 20,
+    "passed_by_operator": 0,
+    "forbidden_passed": 0
+  },
+  "verdict": {
+    "t05_ok": true,
+    "t08_ok": true
+  }
+}
