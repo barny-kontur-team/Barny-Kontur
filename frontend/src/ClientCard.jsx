@@ -109,7 +109,6 @@ export default function ClientCard({ client, user, save, take, claim, historySta
         </div>{!admin && client.ownerId && client.ownerId !== user.id && <p>Ответственный — {client.owner}.</p>}
           {!canCall(client, 0) && <p>{recommendation(client)}</p>}</section>
         <section className="card"><h2>Претензии и санкции · демо</h2>{client.claims.length ? client.claims.map((item, index) => <div className="inset" key={index}><strong>{item.number} · {dateText(item.date)}</strong><p>{item.status}. {item.sanction || 'Санкции не применены.'}</p></div>) : <p>Демонстрационных претензий нет.</p>}</section>
-        <section className="card recommendation"><h2>Рекомендуемое действие</h2><p>{recommendation(client)}</p></section>
       </aside>
     </div>
     {panel === 'call' && <CallForm client={client} close={close} onSave={save} />}

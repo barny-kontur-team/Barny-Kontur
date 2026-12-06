@@ -46,7 +46,6 @@ input[type=checkbox] { min-height: auto; accent-color: var(--blue); }
 .card > p + p, .inset > p + p { margin-top: 8px; }
 .card > h2 + .row, .card > p + .button { margin-top: 14px; }
 .inset { background: var(--light); border-radius: 8px; padding: 14px; }
-.recommendation { background: #f0f6ff; border-color: #b6cdff; }
 .notice { border-radius: 8px; padding: 13px 16px; }
 .question { background: var(--blue); color: #fff; border-radius: 8px; padding: 13px 16px; }
 
