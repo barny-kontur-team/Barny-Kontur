@@ -364,7 +364,7 @@ function App() {
     {notice && <div className="toast" role="status"><Badge tone={notice.error ? "red" : "green"}>{notice.error ? "Ошибка" : "Готово"}</Badge><strong>{notice.message}</strong></div>}
     {help && <Panel title="Помощь" modal onClose={() => setHelp(false)}>
       <p>{admin ? 'Начните с загрузки Excel или откройте список клиентов, чтобы подготовить обзвон.' : 'Откройте «Клиенты в работе», возьмите клиента и запишите результат контакта в карточке.'}</p>
-      <p>Клиенты, срезы и звонки сохраняются в базе. ИИ-помощник и претензии работают в деморежиме.</p>
+      <p>Клиенты, срезы и звонки сохраняются в базе. ИИ-помощник использует локальную модель. Претензии доступны в деморежиме.</p>
       <div className="actions"><Button primary onClick={() => setHelp(false)}>Понятно</Button></div>
     </Panel>}
   </div>;
