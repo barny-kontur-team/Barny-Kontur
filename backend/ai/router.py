@@ -1,25 +1,119 @@
-"""ИИ-помощник: сводка по клиенту и выборка по запросу словами. Только чтение.
+"""Read-only assistant over an explicitly configured local model."""
+import os
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 
-Заглушка скелета: спринт 3 (Р-05, H-03/H-05/H-07). Модель — за заменяемым
-интерфейсом; для выборки ИИ подбирает условия фильтра, клиентов отбирает код.
-"""
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from auth import Admin, SignedIn, get_db
 from call_access import require_client_access
+from call_context import last_calls
+from models import CallList, CallListEntry, Client, DocumentSnapshot, WorkCycle
+from reporting_periods import period_forms
 
-router = APIRouter(tags=["ai"])
+from .providers import OllamaProvider, ProviderError
+from .schemas import FILTER_FIELDS, ClientView, SnapshotView, apply_filter
+from .search import parse_search
+from .summary import build_facts, summarize_client
 
 
-@router.post("/clients/{client_id}/summary")
-def client_summary(client_id: int, user: SignedIn, db: Session = Depends(get_db)) -> None:
-    """Сводка по клиенту перед звонком (только чтение)."""
-    require_client_access(db, user, client_id)
-    raise HTTPException(status_code=501, detail="ИИ-модуль в разработке (спринт 3)")
+class Question(BaseModel):
+    query: str = Field(min_length=1, max_length=400)
 
 
-@router.post("/clients/search")
-def ai_search(_admin: Admin) -> None:
-    """Выборка по запросу словами: ИИ возвращает условия фильтра, отбор делает код."""
-    raise HTTPException(status_code=501, detail="ИИ-модуль в разработке (спринт 3)")
+class SummaryRequest(BaseModel):
+    period: str | None = Field(default=None, pattern=r"^\d{4}-Q[1-4]$")
+
+
+def local_provider():
+    model = os.getenv("BARNY_OLLAMA_MODEL", "").strip()
+    url = os.getenv("OLLAMA_BASE_URL", "").strip()
+    if not model or model.lower().endswith("-cloud") or ":cloud" in model.lower():
+        raise HTTPException(503, "Локальная модель не настроена.")
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(503, "Адрес локальной модели не настроен.")
+    return OllamaProvider(model=model, base_url=url, timeout=12)
+
+
+def client_views(db, clients, present_snapshot):
+    if not clients:
+        return []
+    ids = [client.id for client in clients]
+    calls = last_calls(db, ids)
+    stages = dict(db.execute(select(WorkCycle.client_id, WorkCycle.stage).where(
+        WorkCycle.client_id.in_(ids), WorkCycle.closed_at.is_(None)
+    )).all())
+    current = set(db.scalars(select(CallListEntry.snapshot_id).join(CallList).where(
+        CallList.is_current.is_(True), CallListEntry.client_id.in_(ids)
+    )))
+    totals = {}
+    snapshots = defaultdict(list)
+    rows = db.scalars(select(DocumentSnapshot).where(DocumentSnapshot.client_id.in_(ids))
+                      .order_by(DocumentSnapshot.snapshot_date, DocumentSnapshot.id))
+    for row in rows:
+        names = period_forms(row.reporting_period)
+        period = names[0] if names else row.reporting_period
+        key = (row.client_id, period)
+        if row.total_documents is not None:
+            totals.setdefault(key, row.total_documents)
+        shown = present_snapshot(row)
+        snapshots[row.client_id].append(SnapshotView(
+            str(row.id), period, row.snapshot_date, row.missing_documents, totals.get(key),
+            shown["dynamics_name"], bool(row.is_novice), shown["is_chronic"],
+            shown["category"], row.id in current,
+        ))
+    return [ClientView(
+        code=client.kcr_code, name=client.organization_name or client.kcr_code,
+        client_type=client.client_type, connected_at=client.connection_date,
+        do_not_call=client.is_do_not_work, stage=stages.get(client.id),
+        last_call_date=calls.get(client.id, {}).get("date"),
+        promised_date=calls.get(client.id, {}).get("promised_date"),
+        snapshots=snapshots[client.id],
+    ) for client in clients]
+
+
+def create_router(present_snapshot):
+    router = APIRouter(tags=["ai"])
+
+    @router.post("/clients/{client_id}/summary")
+    def client_summary(client_id: int, user: SignedIn, payload: SummaryRequest | None = None,
+                       db: Session = Depends(get_db)) -> dict:
+        require_client_access(db, user, client_id)
+        client = db.get(Client, client_id)
+        if client is None:
+            raise HTTPException(404, "Клиент не найден.")
+        view = client_views(db, [client], present_snapshot)[0]
+        if payload and payload.period:
+            view.snapshots = [row for row in view.snapshots if row.period == payload.period]
+        view.snapshots = view.snapshots[-6:]
+        if not view.snapshots and not view.last_call_date:
+            return {"answer": "Нет данных для сводки.", "facts": build_facts(view)}
+        try:
+            answer = summarize_client(view, "Кратко опиши историю и изменение остатка.", local_provider())
+        except (ProviderError, TimeoutError, ValueError) as exc:
+            raise HTTPException(503, "Локальный помощник не ответил. История доступна в карточке.") from exc
+        if not answer:
+            raise HTTPException(503, "Локальный помощник вернул пустой ответ.")
+        return {"answer": answer, "facts": build_facts(view)}
+
+    @router.post("/clients/search")
+    def ai_search(payload: Question, _admin: Admin, db: Session = Depends(get_db)) -> dict:
+        if not payload.query.strip():
+            raise HTTPException(422, "Введите условия отбора.")
+        try:
+            today = datetime.now(timezone(timedelta(hours=3))).date()
+            plan = parse_search(payload.query, local_provider(), today=today)
+        except (ProviderError, TimeoutError, ValueError) as exc:
+            raise HTTPException(503, "Локальный помощник не смог подобрать фильтры.") from exc
+        if plan.filter is None or plan.filter.is_empty():
+            return {"conditions": [], "codes": [], "message": "Уточните критерии отбора."}
+        clients = db.scalars(select(Client).order_by(Client.kcr_code)).all()
+        found = apply_filter(client_views(db, clients, present_snapshot), plan.filter)
+        conditions = [f"{label}: {value}" for name, label in FILTER_FIELDS.items()
+                      if (value := getattr(plan.filter, name)) is not None]
+        return {"conditions": conditions, "codes": [client.code for client in found]}
+
+    return router

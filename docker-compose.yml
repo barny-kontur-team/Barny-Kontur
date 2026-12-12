@@ -21,6 +21,8 @@ services:
       - "8000:8000"
     environment:
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      BARNY_OLLAMA_MODEL: ${BARNY_OLLAMA_MODEL:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-kcr}:${POSTGRES_PASSWORD:-kcr}@db:5432/${POSTGRES_DB:-kcr}
     depends_on:
       db:

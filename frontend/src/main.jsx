@@ -324,7 +324,7 @@ function App() {
     <main className="main">
       <header className="topbar">
         <div><h1>{title}</h1><p>{subtitle}</p></div>
-        {page === 'assistant' ? <Badge>Только для чтения · демо</Badge> : <Button onClick={() => setHelp(true)}>Помощь</Button>}
+        {page === 'assistant' ? <Badge>Только для чтения</Badge> : <Button onClick={() => setHelp(true)}>Помощь</Button>}
       </header>
       {dataError && <div className="notice red" role="alert">Не удалось загрузить данные: {dataError} <Button onClick={refresh}>Повторить</Button></div>}
       {loading && <p className="muted">Обновляем данные…</p>}

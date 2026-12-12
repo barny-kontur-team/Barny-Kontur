@@ -1,16 +1,9 @@
-"""Тесты скелета: /health живёт, модули-заглушки отвечают 501, таблицы создаются."""
+"""Проверки состояния API, настройки помощника и создания таблиц."""
 from fastapi.testclient import TestClient
 
 from tests.test_imports import api
 
 from main import app
-
-# Остались только заглушки ИИ: calls реализован, импорт и динамика тоже.
-STUB_POST_ENDPOINTS = (
-    "/api/clients/1/summary",
-    "/api/clients/search",
-)
-
 
 def test_health_ok():
     with TestClient(app) as client:
@@ -21,11 +14,12 @@ def test_health_ok():
     assert body["db"] in ("ok", "down")  # без Docker база может быть не поднята
 
 
-def test_stub_modules_return_501_for_authenticated_admin(api):
+def test_ai_reports_when_local_model_is_unconfigured(api, monkeypatch):
     client, _ = api
-    for path in STUB_POST_ENDPOINTS:
-        resp = client.post(path)
-        assert resp.status_code == 501, path
+    monkeypatch.delenv("BARNY_OLLAMA_MODEL", raising=False)
+    response = client.post("/api/clients/search", json={"query": "Остаток больше 25%"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Локальная модель не настроена."
 
 
 def test_tables_created():
