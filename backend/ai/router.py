@@ -2,6 +2,8 @@
 import os
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address, ip_network
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -19,6 +21,10 @@ from .schemas import FILTER_FIELDS, ClientView, SnapshotView, apply_filter
 from .search import parse_search
 from .summary import build_facts, summarize_client
 
+_LOCAL_NETWORKS = tuple(map(ip_network, (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
+)))
+
 
 class Question(BaseModel):
     query: str = Field(min_length=1, max_length=400)
@@ -33,9 +39,19 @@ def local_provider():
     url = os.getenv("OLLAMA_BASE_URL", "").strip()
     if not model or model.lower().endswith("-cloud") or ":cloud" in model.lower():
         raise HTTPException(503, "Локальная модель не настроена.")
-    if not url.startswith(("http://", "https://")):
-        raise HTTPException(503, "Адрес локальной модели не настроен.")
-    return OllamaProvider(model=model, base_url=url, timeout=12)
+    try:
+        target = urlsplit(url)
+        address = ip_address("127.0.0.1" if target.hostname == "localhost" else target.hostname)
+        if (target.scheme not in ("http", "https") or target.username is not None
+                or target.path not in ("", "/") or target.query or target.fragment
+                or not any(address in network for network in _LOCAL_NETWORKS)):
+            raise ValueError("Ollama address must be inside the local network")
+        host = f"[{address}]" if address.version == 6 else str(address)
+        port = f":{target.port}" if target.port is not None else ""
+    except ValueError as exc:
+        raise HTTPException(503, "Укажите внутренний IP-адрес локальной модели.") from exc
+    return OllamaProvider(model=model, base_url=f"{target.scheme}://{host}{port}", timeout=12,
+                          local_only=True)
 
 
 def client_views(db, clients, present_snapshot):
@@ -92,7 +108,8 @@ def create_router(present_snapshot):
         if not view.snapshots and not view.last_call_date:
             return {"answer": "Нет данных для сводки.", "facts": build_facts(view)}
         try:
-            answer = summarize_client(view, "Кратко опиши историю и изменение остатка.", local_provider())
+            answer = summarize_client(view, "Кратко опиши историю и изменение остатка.",
+                                      local_provider(), omit_identifiers=True)
         except (ProviderError, TimeoutError, ValueError) as exc:
             raise HTTPException(503, "Локальный помощник не ответил. История доступна в карточке.") from exc
         if not answer:

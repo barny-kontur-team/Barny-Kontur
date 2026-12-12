@@ -17,7 +17,8 @@ def test_local_assistant_reads_authorized_facts_and_filters_without_writing(api,
                 return '{"filter":{"share_last_gt":25}}'
             content = messages[-1]["content"]
             facts = json.loads(content.split("Факты в JSON:\n", 1)[1].split("\n\nВопрос:", 1)[0])
-            assert facts["client"]["kcr_code"] == "DEMO-01"
+            assert "DEMO-01" not in content
+            assert not {"kcr_code", "organization", "inn", "kpp"} & facts["client"].keys()
             assert facts["current"]["missing"] == 6 and facts["current"]["total"] == 20
             assert facts["snapshots"][0]["period"] == "2026-Q1"
             return "Не передано 6 из 20 документов."
@@ -48,3 +49,12 @@ def test_local_assistant_reads_authorized_facts_and_filters_without_writing(api,
     assert client.post("/api/clients/search", json={"query": "Все клиенты"}).status_code == 403
     with sessions() as db:
         assert db.scalar(select(func.count()).select_from(DocumentSnapshot)) == 2
+
+
+def test_application_rejects_public_model_address(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("BARNY_OLLAMA_MODEL", "test-local")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://203.0.113.12")
+    response = client.post("/api/clients/search", json={"query": "Остаток больше 25%"})
+    assert response.status_code == 503
+    assert "внутренний IP-адрес" in response.json()["detail"]

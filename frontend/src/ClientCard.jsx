@@ -69,17 +69,17 @@ function ClaimForm({ client, close, save }) {
 function SummaryPanel({ client, selectedPeriods, close }) {
   const periods = Object.keys(client.periods).sort().reverse();
   const [period, setPeriod] = useState(selectedPeriods.length === 1 ? selectedPeriods[0].key : '');
-  const [answer, setAnswer] = useState('');
+  const [summary, setSummary] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function summarize(event) {
     event.preventDefault();
-    setAnswer('');
+    setSummary(null);
     setError('');
     setBusy(true);
     try {
-      setAnswer((await api.clientSummary(client.dbId, period)).answer);
+      setSummary(await api.clientSummary(client.dbId, period));
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -90,14 +90,24 @@ function SummaryPanel({ client, selectedPeriods, close }) {
   return <Panel title="Сводка ИИ" subtitle={client.name} onClose={close}>
     <form className="stack" onSubmit={summarize}>
       <Field label="Период срезов">
-        <select value={period} disabled={busy} onChange={(event) => { setPeriod(event.target.value); setAnswer(''); setError(''); }}>
+        <select value={period} disabled={busy} onChange={(event) => { setPeriod(event.target.value); setSummary(null); setError(''); }}>
           <option value="">Последние срезы</option>
           {periods.map((key) => <option key={key} value={key}>{periodLabel(key)}</option>)}
         </select>
       </Field>
       <Button primary type="submit" disabled={busy}>{busy ? 'Готовим сводку…' : 'Получить сводку'}</Button>
       {error && <p role="alert">{error}</p>}
-      {answer && <p role="status" style={{ whiteSpace: 'pre-wrap' }}>{answer}</p>}
+      {summary && <div className="stack">
+        <h3>Данные из карточки</h3>
+        <p>Последний звонок {dateText(summary.facts.calls.last_call_date)}. Обещанный срок {dateText(summary.facts.calls.promised_date)}.</p>
+        {summary.facts.snapshots.length > 0 && <ul>
+          {summary.facts.snapshots.map((row) => <li key={row.slice_id}>
+            {dateText(row.date)} · {documentCount(row)} · {documentPercent({ percent: row.share })} · {row.change}
+          </li>)}
+        </ul>}
+        <h3>Вывод ИИ</h3>
+        <p role="status" style={{ whiteSpace: 'pre-wrap' }}>{summary.answer}</p>
+      </div>}
     </form>
   </Panel>;
 }
