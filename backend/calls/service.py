@@ -11,13 +11,15 @@
 """
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import AppUser, CallList, CallListEntry, Client, Communication, WorkCycle
+
+MOSCOW_TIME = timezone(timedelta(hours=3))
 
 STAGE_FIRST_CALL = "Первый звонок"
 STAGE_DETECTED = "Выявлены непереданные документы"
@@ -76,7 +78,7 @@ class NotOwner(CallsError):
 
 
 def _now() -> datetime:
-    return datetime.now()
+    return datetime.now(MOSCOW_TIME).replace(tzinfo=None)
 
 
 def _get_client(db: Session, client_id: int) -> Client:
@@ -171,6 +173,13 @@ def add_call(db: Session, client_id: int, operator_id: int, promised_date: date,
     if stage is not None and stage not in STAGES:
         raise CallsError(f"Неизвестный этап: {stage}")
 
+    now = _now()
+    if called_at is not None:
+        if called_at.tzinfo is not None:
+            called_at = called_at.astimezone(MOSCOW_TIME).replace(tzinfo=None)
+        if called_at.date() > now.date():
+            raise CallsError("Фактическая дата звонка не может быть позже сегодняшней")
+
     communication = Communication(
         client_id=client_id,
         cycle_id=cycle.id,
@@ -179,7 +188,7 @@ def add_call(db: Session, client_id: int, operator_id: int, promised_date: date,
         result=result,
         comment=comment,
         promised_date=promised_date,
-        created_at=called_at or _now(),
+        created_at=called_at or now,
     )
     db.add(communication)
     if stage == STAGE_CLOSED:

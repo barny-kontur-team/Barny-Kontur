@@ -2,7 +2,7 @@
 
 Тесты не ходят в сеть и не трогают рабочую базу: своя sqlite в памяти.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -289,3 +289,33 @@ def test_clients_list_returns_db_id_and_reference_total(http, seed, db):
     assert client["last"]["missing"] == 3
     assert client["last"]["in_pool"] is True
     assert client["previous"]["in_pool"] is True
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_actual_call_day_uses_moscow_calendar(http, seed, offset):
+    url = f"/api/clients/{seed['client']}"
+    assert http.post(f"{url}/take", json={}).status_code == 200
+    today = datetime.now(timezone(timedelta(hours=3))).date()
+    day = today + timedelta(days=offset)
+    response = http.post(f"{url}/calls", json={
+        "called_at": f"{day}T12:00:00",
+        "promised_date": (today + timedelta(days=7)).isoformat(),
+    })
+    history = http.get(f"{url}/calls").json()["calls"]
+    if offset > 0:
+        assert response.status_code == 422
+        assert history == []
+    else:
+        assert response.status_code == 201
+        assert history[0]["created_at"] == f"{day}T12:00:00"
+
+
+def test_midnight_in_moscow_is_tomorrow_even_if_utc_date_is_today(http, seed):
+    url = f"/api/clients/{seed['client']}"
+    assert http.post(f"{url}/take", json={}).status_code == 200
+    today = datetime.now(timezone(timedelta(hours=3))).date()
+    response = http.post(f"{url}/calls", json={
+        "called_at": f"{today}T21:00:00Z",
+        "promised_date": (today + timedelta(days=7)).isoformat(),
+    })
+    assert response.status_code == 422
+    assert http.get(f"{url}/calls").json()["calls"] == []
