@@ -386,3 +386,41 @@ def test_review_workflow_persists_import_and_shared_call_lists(api):
     }).status_code == 201
     updated = client.get("/api/clients").json()["clients"][0]
     assert (updated["last"]["missing"], updated["last"]["total"], updated["last"]["percent"]) == (2, 20, 10.0)
+
+
+@pytest.mark.parametrize(("day", "total", "missing"), [
+    ("2026-05-20", 200, 120),
+    ("2026-03-20", 10, 3),
+    ("2026-03-20", 200, 3),
+])
+def test_snapshot_cannot_break_fixed_quarter_total(api, day, total, missing):
+    client, sessions = api
+    code = "1000001"
+    upload(client, "clients", xlsx(CLIENT_HEADER, (code, "7707083893", "Клиент")))
+    assert upload(client, "snapshots", xlsx(SNAPSHOT_HEADER, (code, 100, 50))).status_code == 200
+    before = client.get("/api/clients").json()
+    source = xlsx(SNAPSHOT_HEADER, (code, total, missing))
+    for preview in (True, False):
+        response = upload(client, "snapshots", source, day=day, period="I кв. 2026", preview=preview)
+        assert response.status_code == (200 if preview else 422)
+        report = response.json() if preview else response.json()["detail"]
+        assert report["status"] == "REJECTED"
+        assert report["errors"][0]["row"] == 2
+    assert client.get("/api/clients").json() == before
+    with sessions() as db:
+        assert db.scalar(select(func.count(DocumentSnapshot.id))) == 1
+
+
+def test_quarter_total_with_valid_backfill_and_mixed_rows(api):
+    client, _ = api
+    first, second = "1000001", "1000002"
+    upload(client, "clients", xlsx(CLIENT_HEADER, (first, "7707083893", "А"), (second, "7707083893", "Б")))
+    upload(client, "snapshots", xlsx(SNAPSHOT_HEADER, (first, 100, 50), (second, 100, 20)))
+    assert upload(client, "snapshots", xlsx(SNAPSHOT_HEADER, (first, 100, 60)), day="2026-03-20").status_code == 200
+    source = xlsx(SNAPSHOT_HEADER, (first, 200, 120), (second, 200, 100))
+    report = upload(client, "snapshots", source, day="2026-05-20").json()
+    assert report["status"] == "PARTIAL"
+    assert report["error_count"] == 1
+    latest = {c["kcr_code"]: c["last"] for c in client.get("/api/clients").json()["clients"]}
+    assert latest[first]["percent"] == 50
+    assert latest[second]["percent"] == 100

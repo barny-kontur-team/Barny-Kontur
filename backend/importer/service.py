@@ -114,7 +114,8 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
     snapshots = db.scalars(
         select(DocumentSnapshot)
         .where(DocumentSnapshot.client_id.in_([client.id for client in clients.values()]),
-               DocumentSnapshot.snapshot_date <= snapshot_date)
+               (DocumentSnapshot.snapshot_date <= snapshot_date)
+               | DocumentSnapshot.reporting_period.in_(periods))
         .order_by(DocumentSnapshot.snapshot_date, DocumentSnapshot.id)
     )
     for snapshot in snapshots:
@@ -123,19 +124,23 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
     for row in plan.rows:
         client = clients.get(row.code)
         saved = history[client.id] if client else ()
-        previous = saved[-1] if saved else None
-        baseline = next((item for item in saved if item.reporting_period in periods
-                         and item.snapshot_date < snapshot_date), None)
+        previous = next((item for item in reversed(saved) if item.snapshot_date <= snapshot_date), None)
+        baseline = next((item for item in saved if item.reporting_period in periods), None)
         repeated = any(item.reporting_period in periods and item.snapshot_date == snapshot_date
                        for item in saved)
         total, missing = snapshot_values(row, known=client is not None,
-                                        has_total=baseline is not None and baseline.total_documents is not None)
+                                        has_total=(baseline is not None
+                                                   and baseline.snapshot_date < snapshot_date
+                                                   and baseline.total_documents is not None))
         if repeated:
             row.errors.append("Срез для этого клиента, периода и даты уже сохранён")
             plan.conflict = True
-        if (total is None and baseline is not None and baseline.total_documents is not None
-                and missing is not None and missing > baseline.total_documents):
-            row.errors.append("Непереданных документов больше общего количества за период")
+        if not row.errors and baseline is not None and baseline.total_documents is not None:
+            if snapshot_date < baseline.snapshot_date and total != baseline.total_documents:
+                row.errors.append("Для более раннего среза укажите закреплённое количество "
+                                  f"документов за период: {baseline.total_documents}")
+            elif missing is not None and missing > baseline.total_documents:
+                row.errors.append("Непереданных документов больше общего количества за период")
         if row.errors:
             continue
 
