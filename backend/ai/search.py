@@ -36,6 +36,7 @@ SEARCH_SYSTEM_PROMPT = (
     "- Все условия внутри filter объединяются через И.\n"
     "- Даты — строка YYYY-MM-DD.\n"
     "- «Последний срез» — самый поздний срез клиента; «сейчас» — последний срез.\n"
+    "- Раньше были непереданные документы → had_missing_before; за всё время → had_missing_ever.\n"
     "- last_call_before: подходит и клиент, которому вообще не звонили.\n"
     "- Добавляй только те условия, о которых прямо сказано в запросе.\n"
     "- share_last_gt — число в процентах: «больше 25%» → 25, а не 0.25.\n"
@@ -76,6 +77,28 @@ def _extract_json(text: str) -> dict[str, Any]:
     return data
 
 
+def check_history(query: str, data: dict) -> dict | None:
+    """Do not let today's positive balance serve as proof of a past one."""
+    text = " ".join(query.casefold().replace("ё", "е").split())
+    past = re.search(r"\b(ранее|раньше|прежде|были|прошл\w*|предыдущ\w*)\b", text)
+    current = re.search(r"сейчас|теперь|сегодня|текущ|последн|на данный момент", text)
+    missing = re.search(r"не\s*(?:переда|отправ|сда)|остат", text)
+    if not (past and current and missing) or "за все время" in text:
+        return data
+    # A specific past period, negation or unsupported comparison needs clarification.
+    if re.search(r"не был|отсутств|никогда|не имел|вчера|квартал|месяц|год|на предыдущем|на прошлом"
+                 r"|vip|вип|нович|хронич|претензи|звон|работ|20\d\d|только|всегда", text):
+        return None
+    thresholds = re.findall(r"(?:более|больше|выше|свыше|превышает|>)\s*(\d+(?:[.,]\d+)?)\s*(?:%|процент)", text)
+    if len(re.findall(r"\d+(?:[.,]\d+)?", text)) != 1:
+        return None
+    if len(thresholds) != 1 or re.search(r"не (?:более|больше|выше|превышает)", text):
+        return None
+    if set(data) - {"share_last_gt", "had_missing_ever", "had_missing_before"}:
+        return None
+    return {"had_missing_before": True, "share_last_gt": thresholds[0]}
+
+
 def parse_search(query: str, provider: LLMProvider, *,
                  today: date | None = None, context: str | None = None) -> SearchPlan:
     """Запрос словами → условия фильтра. Клиентов выбирает вызывающий код."""
@@ -99,6 +122,10 @@ def parse_search(query: str, provider: LLMProvider, *,
         return SearchPlan(filter=None, explanation=explanation or "запрос не выражается фильтром", raw=raw)
     if filter_data == "missing":
         raise ProviderError("в ответе нет поля filter")
+    if isinstance(filter_data, dict):
+        filter_data = check_history(query, filter_data)
+        if filter_data is None:
+            return SearchPlan(filter=None, explanation="Уточните прошлый период и текущую долю", raw=raw)
     try:
         flt = ClientFilter.from_dict(filter_data)
     except FilterError as exc:

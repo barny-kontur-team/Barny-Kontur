@@ -133,7 +133,8 @@ FILTER_FIELDS: dict[str, str] = {
     "last_call_before": "последний звонок раньше даты (нет звонков — подходит)",
     "stage": "этап работы, одно из допустимых названий (см. список ниже)",
     "connected_on_or_after": "дата подключения не раньше указанной",
-    "had_missing_ever": "missing > 0 хотя бы в одном срезе",
+    "had_missing_ever": "непереданные документы хотя бы на одном срезе, включая последний",
+    "had_missing_before": "непереданные документы хотя бы на одном срезе до последнего",
     "missing_zero_last": "на последнем срезе missing = 0",
     "no_recurrence_ever": "ни в одном срезе не было «Повторное появление»",
     "total_zero_last": "всего документов на последнем срезе = 0, поэтому доля не считается (статус «Нет данных»)",
@@ -177,7 +178,7 @@ def _as_percent(value: Any) -> float:
 
 
 _BOOL_FIELDS = ("in_pool_last", "novice_last", "novice_with_missing_ever", "chronic_last",
-                "had_missing_ever", "missing_zero_last", "no_recurrence_ever",
+                "had_missing_ever", "had_missing_before", "missing_zero_last", "no_recurrence_ever",
                 "total_zero_last", "do_not_call")
 _DATE_FIELDS = ("last_call_before", "connected_on_or_after")
 _CHANGE_FIELDS = ("last_change_equals", "last_two_changes_equal")
@@ -196,6 +197,7 @@ class ClientFilter:
     stage: str | None = None
     connected_on_or_after: date | None = None
     had_missing_ever: bool | None = None
+    had_missing_before: bool | None = None
     missing_zero_last: bool | None = None
     no_recurrence_ever: bool | None = None
     total_zero_last: bool | None = None
@@ -285,6 +287,10 @@ def matches(client: ClientView, flt: ClientFilter) -> bool:
             return False
     if flt.connected_on_or_after is not None:
         if client.connected_at is None or client.connected_at < flt.connected_on_or_after:
+            return False
+    if flt.had_missing_before is not None:
+        earlier = client.snapshots[:-1]
+        if not earlier or any(row.missing > 0 for row in earlier) != flt.had_missing_before:
             return False
     if flt.had_missing_ever is not None:
         if client.had_missing != flt.had_missing_ever:
