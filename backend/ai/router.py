@@ -1,7 +1,7 @@
 """Read-only assistant over an explicitly configured local model."""
 import os
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 
@@ -16,6 +16,7 @@ from call_context import last_calls
 from models import CallList, CallListEntry, Client, DocumentSnapshot, WorkCycle
 from reporting_periods import period_forms
 
+from .criteria import explicit_search
 from .providers import OllamaProvider, ProviderError
 from .schemas import FILTER_FIELDS, ClientView, SnapshotView, apply_filter
 from .search import parse_search
@@ -28,6 +29,9 @@ _LOCAL_NETWORKS = tuple(map(ip_network, (
 
 class Question(BaseModel):
     query: str = Field(min_length=1, max_length=400)
+    started_from: date | None = None
+    started_to: date | None = None
+    claim_status: str | None = Field(default=None, max_length=60)
 
 
 class SummaryRequest(BaseModel):
@@ -120,6 +124,9 @@ def create_router(present_snapshot):
     def ai_search(payload: Question, _admin: Admin, db: Session = Depends(get_db)) -> dict:
         if not payload.query.strip():
             raise HTTPException(422, "Введите условия отбора.")
+        result = explicit_search(db, payload)
+        if result is not None:
+            return result
         try:
             today = datetime.now(timezone(timedelta(hours=3))).date()
             plan = parse_search(payload.query, local_provider(), today=today)
