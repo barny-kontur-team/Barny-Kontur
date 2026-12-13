@@ -136,8 +136,16 @@ def create_router(present_snapshot):
             return {"conditions": [], "codes": [], "message": "Уточните критерии отбора."}
         clients = db.scalars(select(Client).order_by(Client.kcr_code)).all()
         found = apply_filter(client_views(db, clients, present_snapshot), plan.filter)
-        conditions = [f"{label}: {value}" for name, label in FILTER_FIELDS.items()
-                      if (value := getattr(plan.filter, name)) is not None]
+        conditions = []
+        for name, label in FILTER_FIELDS.items():
+            value = getattr(plan.filter, name)
+            if value is None:
+                continue
+            if name == "share_last_gt":
+                conditions.append(f"Доля на последнем срезе строго больше {value:g}%")
+            else:
+                shown = ("да" if value else "нет") if isinstance(value, bool) else value
+                conditions.append(f"{label}: {shown}")
         return {"conditions": conditions, "codes": [client.code for client in found]}
 
     return router
