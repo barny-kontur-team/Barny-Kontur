@@ -314,6 +314,7 @@ export function Queue({ clients, open, period, setPeriod, onPublish, refresh }) 
 }
 
 export function Assistant({ clients, open }) {
+  const [criteria, setCriteria] = useState({});
   const [query, setQuery] = useState('');
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -322,11 +323,17 @@ export function Assistant({ clients, open }) {
   async function search(event) {
     event.preventDefault();
     setBusy(true);
-    setResult(null);
     setError('');
     try {
-      setResult(await api.searchClients(query.trim()));
+      const response = await api.searchClients(query.trim(), criteria);
+      setResult({
+        ...response,
+        choose_dates: response.choose_dates || Boolean(criteria.started_from),
+        claim_statuses: response.claim_statuses || result?.claim_statuses,
+      });
     } catch (failure) {
+      setResult(null);
+      setCriteria({});
       setError(failure.message);
     } finally {
       setBusy(false);
@@ -337,18 +344,34 @@ export function Assistant({ clients, open }) {
   const found = clients.filter((client) => codes.has(client.id));
   return <section className="card stack">
     <h2>Подбор клиентов по запросу</h2>
-    <form className="row" onSubmit={search}>
+    <form className="row wrap" onSubmit={search}>
       <input className="grow" aria-label="Условия отбора" value={query} maxLength={400}
-        onChange={(event) => setQuery(event.target.value)} placeholder="Например, клиенты с остатком больше 25%" />
+        disabled={busy} onChange={(event) => {
+          setQuery(event.target.value);
+          setResult(null);
+          setError('');
+          setCriteria({});
+        }} placeholder="Например, клиенты с остатком больше 25%" />
+      {result?.choose_dates && <>
+        <Field label="Начало периода"><input type="date" required disabled={busy}
+          value={criteria.started_from || ''} onChange={e => setCriteria({ ...criteria, started_from: e.target.value })} /></Field>
+        <Field label="Конец периода"><input type="date" required disabled={busy} min={criteria.started_from}
+          value={criteria.started_to || ''} onChange={e => setCriteria({ ...criteria, started_to: e.target.value })} /></Field>
+      </>}
+      {result?.claim_statuses && <Field label="Статус претензии">
+        <Select required disabled={busy} value={criteria.claim_status || ''} empty="Выберите статус"
+          options={result.claim_statuses} onChange={claim_status => setCriteria({ claim_status })} />
+      </Field>}
       <Button primary type="submit" disabled={busy || !query.trim()}>{busy ? 'Подбираем…' : 'Найти'}</Button>
     </form>
     {error && <p role="alert">{error}</p>}
-    {result && <>
+    {result && !busy && <>
       {result.message ? <p>{result.message}</p> : <>
         <ul>{result.conditions.map((condition) => <li key={condition}>{condition}</li>)}</ul>
         <p>Найдено: {found.length}</p>
-        <Table label="Результаты подбора" headers={['Код КЦР', 'Клиент']} empty={!found.length} pageSize={50}>
-          {found.map((client) => <tr key={client.id}><td>{client.id}</td><td><ClientLink client={client} open={open} /></td></tr>)}
+        <Table label="Результаты подбора" headers={result.details ? ['Код КЦР', 'Клиент', 'Начало и этап цикла'] : ['Код КЦР', 'Клиент']} empty={!found.length} pageSize={50}>
+          {found.map((client) => <tr key={client.id}><td>{client.id}</td><td><ClientLink client={client} open={open} /></td>
+            {result.details && <td>{result.details[client.id].join(' · ')}</td>}</tr>)}
         </Table>
       </>}
     </>}
