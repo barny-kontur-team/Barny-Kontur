@@ -59,9 +59,17 @@ def build_facts(client: ClientView) -> dict[str, Any]:
     }
 
 
-def summarize_client(client: ClientView, question: str, provider: LLMProvider) -> str:
+def summarize_client(client: ClientView, question: str, provider: LLMProvider, *,
+                     omit_identifiers: bool = False) -> str:
     """Сводка по клиенту. Только чтение, ничего не меняет."""
     facts = build_facts(client)
+    if omit_identifiers:
+        for field in ("kcr_code", "organization", "inn", "kpp"):
+            facts["client"].pop(field)
+        for snapshot in facts["snapshots"]:
+            snapshot.pop("slice_id")
+        if facts["current"] is not None:
+            facts["current"].pop("slice_id")
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {

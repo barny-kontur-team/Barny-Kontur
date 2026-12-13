@@ -81,5 +81,7 @@ export const api = {
   publishCallList: (period, snapshotIds, threshold) =>
     send('POST', '/call-lists', { period, snapshot_ids: snapshotIds, threshold }),
   addCall: (clientId, payload, listId) => send('POST', scoped(`/clients/${clientId}/calls`, listId), payload),
+  clientSummary: (id, period) => send('POST', '/clients/' + id + '/summary', { period: period || null }),
+  searchClients: (query) => send('POST', '/clients/search', { query }),
   importFile: sendImport,
 };

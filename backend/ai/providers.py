@@ -37,17 +37,27 @@ class LLMProvider(Protocol):
     ) -> str: ...
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str],
-               timeout: float) -> dict[str, Any]:
+               timeout: float, *, local_only: bool = False) -> dict[str, Any]:
     """POST с JSON и небольшими повторами на 429/5xx (для прогона, не для API)."""
     body = json.dumps(payload).encode("utf-8")
     last_error: Exception | None = None
-    for attempt in range(3):
+    attempts = 1 if local_only else 3
+    open_request = _LOCAL_OPENER.open if local_only else urllib.request.urlopen
+    for attempt in range(attempts):
         request = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json", **headers},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_request(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:400]
@@ -56,7 +66,8 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str],
                 break
         except urllib.error.URLError as exc:
             last_error = ProviderError(f"сеть недоступна: {exc.reason}")
-        time.sleep(1.5 * (attempt + 1))
+        if attempt + 1 < attempts:
+            time.sleep(1.5 * (attempt + 1))
     raise last_error or ProviderError("неизвестная ошибка запроса")
 
 
@@ -110,6 +121,7 @@ class OllamaProvider:
     base_url: str = field(default_factory=lambda: os.getenv(
         "OLLAMA_BASE_URL", "http://127.0.0.1:11434"))
     timeout: float = 300.0
+    local_only: bool = False
     name: str = field(default="", init=False)
 
     def __post_init__(self) -> None:
@@ -131,6 +143,7 @@ class OllamaProvider:
             payload,
             {},
             self.timeout,
+            local_only=self.local_only,
         )
         try:
             return (data["message"].get("content") or "").strip()

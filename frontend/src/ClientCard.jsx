@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import { api } from './api';
 import { TakeDialog } from './ClientScreens';
 import { documentCount, documentPercent, periodLabel } from './periods';
-import { Badge, Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel } from './ui';
+import { Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel } from './ui';
 import { canCall, dateStatus, dateText, recommendation, stages, today } from './demo';
 
 function CallForm({ client, close, onSave }) {
@@ -65,6 +66,52 @@ function ClaimForm({ client, close, save }) {
   </Panel>;
 }
 
+function SummaryPanel({ client, selectedPeriods, close }) {
+  const periods = Object.keys(client.periods).sort().reverse();
+  const [period, setPeriod] = useState(selectedPeriods.length === 1 ? selectedPeriods[0].key : '');
+  const [summary, setSummary] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function summarize(event) {
+    event.preventDefault();
+    setSummary(null);
+    setError('');
+    setBusy(true);
+    try {
+      setSummary(await api.clientSummary(client.dbId, period));
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Panel title="Сводка ИИ" subtitle={client.name} onClose={close}>
+    <form className="stack" onSubmit={summarize}>
+      <Field label="Период срезов">
+        <select value={period} disabled={busy} onChange={(event) => { setPeriod(event.target.value); setSummary(null); setError(''); }}>
+          <option value="">Последние срезы</option>
+          {periods.map((key) => <option key={key} value={key}>{periodLabel(key)}</option>)}
+        </select>
+      </Field>
+      <Button primary type="submit" disabled={busy}>{busy ? 'Готовим сводку…' : 'Получить сводку'}</Button>
+      {error && <p role="alert">{error}</p>}
+      {summary && <div className="stack">
+        <h3>Данные из карточки</h3>
+        <p>Последний звонок {dateText(summary.facts.calls.last_call_date)}. Обещанный срок {dateText(summary.facts.calls.promised_date)}.</p>
+        {summary.facts.snapshots.length > 0 && <ul>
+          {summary.facts.snapshots.map((row) => <li key={row.slice_id}>
+            {dateText(row.date)} · {documentCount(row)} · {documentPercent({ percent: row.share })} · {row.change}
+          </li>)}
+        </ul>}
+        <h3>Вывод ИИ</h3>
+        <p role="status" style={{ whiteSpace: 'pre-wrap' }}>{summary.answer}</p>
+      </div>}
+    </form>
+  </Panel>;
+}
+
 export default function ClientCard({ client, user, save, take, claim, historyState, retryHistory, selectedPeriods }) {
   const [panel, setPanel] = useState('');
   const close = () => setPanel('');
@@ -106,7 +153,7 @@ export default function ClientCard({ client, user, save, take, claim, historySta
         </section>
       </div>
       <aside className="stack">
-        <section className="card"><h2>Сводка перед звонком</h2><p>{recommendation(client)}</p><Button disabled={historyState?.loading || !!historyState?.error} onClick={() => setPanel('summary')}>Сводка ИИ · демо</Button></section>
+        <section className="card"><h2>Сводка перед звонком</h2><p>{recommendation(client)}</p><Button disabled={historyState?.loading || !!historyState?.error} onClick={() => setPanel('summary')}>Сводка ИИ</Button></section>
         <section className="card"><h2>Действия</h2><div className="row wrap">
           {!admin && <Button primary disabled={!mayRecord} onClick={() => setPanel('call')}>Зафиксировать звонок</Button>}
           {!admin && client.ownerId !== user.id && canCall(client, 0) && <Button onClick={() => setPanel('take')}>{client.ownerId ? 'Перехватить' : 'Взять в работу'}</Button>}
@@ -118,10 +165,7 @@ export default function ClientCard({ client, user, save, take, claim, historySta
     </div>
     {panel === 'call' && <CallForm client={client} close={close} onSave={save} />}
     {panel === 'claim' && admin && <ClaimForm client={client} close={close} save={(value) => { claim(value); close(); }} />}
-    {panel === 'summary' && <Panel title="Сводка ИИ" subtitle={client.name} onClose={close}>
-      <div className="stack"><Badge>Только для чтения · демо</Badge><div className="inset"><h3>Кратко о клиенте</h3><p>{documentCount(snapshot)} документов не передано.</p><p>{last ? 'Последний звонок: ' + dateText(last.date) + '. ' + (last.agreement || '') : 'Звонки пока не зафиксированы.'}</p><p>Обещанный срок: {dateText(client.due)}</p></div>
-        <div className="card"><h3>Следующее действие</h3><p>{recommendation(client)}</p></div></div>
-    </Panel>}
+    {panel === 'summary' && <SummaryPanel client={client} selectedPeriods={selectedPeriods} close={close} />}
     {panel === 'take' && !admin && <TakeDialog client={client} onTake={take} onClose={close} />}
   </div>;
 }

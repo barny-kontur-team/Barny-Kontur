@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { availablePeriods, documentCount, documentPercent, periodKey, periodLabel } from './periods';
 import { api } from './api';
 import { Badge, Button, CallRestriction, ClientTypes, Field, Metric, Panel, Select, stageLabel, Table } from './ui';
-import { canCall, clientTags, clientTypes, dateStatus, dateText, dynamics, priorities, recommendation, stages, today } from './demo';
+import { canCall, clientTags, clientTypes, dateStatus, dateText, dynamics, stages } from './demo';
 
 function ClientLink({ client, open }) {
   return <button type="button" className="text-button" onClick={(event) => { event.stopPropagation(); open(client.id); }}>{client.name}</button>;
@@ -315,38 +315,42 @@ export function Queue({ clients, open, period, setPeriod, onPublish, refresh }) 
 
 export function Assistant({ clients, open }) {
   const [query, setQuery] = useState('');
-  const [asked, setAsked] = useState('Составь приоритетный список на сегодня');
-  const [expanded, setExpanded] = useState(false);
-  const ranked = priorities(clients);
-  const question = asked.toLowerCase();
-  const asksAboutOverdue = /просроч/i.test(asked);
-  const asksForPriority = /приоритет|обзвон|первым/i.test(asked);
-  let matching = clients.find((client) => question.includes(client.id.toLowerCase())
-    || (client.inn && question.includes(client.inn)));
-  if (!matching && !asksAboutOverdue && !asksForPriority) {
-    matching = clients.find((client) => {
-      const nameFragment = client.name.toLowerCase().split('«')[1]?.split('-')[0].trim();
-      return nameFragment && question.includes(nameFragment);
-    });
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function search(event) {
+    event.preventDefault();
+    setBusy(true);
+    setResult(null);
+    setError('');
+    try {
+      setResult(await api.searchClients(query.trim()));
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
   }
-  const overdue = ranked.filter((client) => client.due && client.due < today);
-  function ask(value) { if (value.trim()) { setAsked(value.trim()); setQuery(''); } }
-  const answer = matching ? recommendation(matching) : asksAboutOverdue ? 'Клиентов с просроченным контактом в списке приоритетов: ' + overdue.length + '.' :
-    asksForPriority ? 'Подходящих клиентов: ' + ranked.length + '. В начале списка — просроченные контакты, затем хронические случаи.' : 'Для ответа укажите код КЦР, ИНН или спросите о приоритетах и просроченных контактах.';
-  return <div className="split">
-    <section className="card stack">
-      <h2>Задайте вопрос по клиентам</h2>
-      <div className="row wrap">{['Кого обзвонить первым?', 'Сколько просрочено?', 'Сводка по 1000001'].map((item) => <Button key={item} onClick={() => ask(item)}>{item}</Button>)}</div>
-      <div className="question">{asked}</div><div className="inset"><h3>{matching?.name || 'Ответ помощника'}</h3><p>{answer}</p>{matching && <ClientLink client={matching} open={open} />}</div>
-      <form className="row" onSubmit={(event) => { event.preventDefault(); ask(query); }}><input className="grow" aria-label="Вопрос помощнику" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Спросите о клиентах, сроках или этапах" /><Button primary type="submit">Отправить</Button></form>
-    </section>
-    <aside className="stack">
-      <section className="card stack"><h2>Приоритет на сегодня</h2>
-        {ranked.slice(0, expanded ? ranked.length : 4).map((client) => <div className="inset" key={client.id}><ClientLink client={client} open={open} /><div className="muted">{overdue.includes(client) ? 'Срок прошёл · ' : ''}{recommendation(client)}</div></div>)}
-        {!ranked.length && <p>Подходящих клиентов нет.</p>}
-        {ranked.length > 4 && <Button primary onClick={() => setExpanded(!expanded)}>{expanded ? 'Свернуть список' : 'Открыть список'}</Button>}
-      </section>
-      <section className="card"><h2>Что умеет помощник</h2><p>Даёт сводку по клиенту и подсказывает порядок обзвона. Только для чтения.</p></section>
-    </aside>
-  </div>;
+
+  const codes = new Set(result?.codes);
+  const found = clients.filter((client) => codes.has(client.id));
+  return <section className="card stack">
+    <h2>Подбор клиентов по запросу</h2>
+    <form className="row" onSubmit={search}>
+      <input className="grow" aria-label="Условия отбора" value={query} maxLength={400}
+        onChange={(event) => setQuery(event.target.value)} placeholder="Например, клиенты с остатком больше 25%" />
+      <Button primary type="submit" disabled={busy || !query.trim()}>{busy ? 'Подбираем…' : 'Найти'}</Button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {result && <>
+      {result.message ? <p>{result.message}</p> : <>
+        <ul>{result.conditions.map((condition) => <li key={condition}>{condition}</li>)}</ul>
+        <p>Найдено: {found.length}</p>
+        <Table label="Результаты подбора" headers={['Код КЦР', 'Клиент']} empty={!found.length} pageSize={50}>
+          {found.map((client) => <tr key={client.id}><td>{client.id}</td><td><ClientLink client={client} open={open} /></td></tr>)}
+        </Table>
+      </>}
+    </>}
+  </section>;
 }
