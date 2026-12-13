@@ -386,3 +386,45 @@ def test_review_workflow_persists_import_and_shared_call_lists(api):
     }).status_code == 201
     updated = client.get("/api/clients").json()["clients"][0]
     assert (updated["last"]["missing"], updated["last"]["total"], updated["last"]["percent"]) == (2, 20, 10.0)
+
+
+def test_repeat_call_publication_uses_call_date_promised_date_and_remaining_documents(api):
+    client, sessions = api
+    with sessions.begin() as db:
+        db.add(AppUser(full_name="Оператор", login="operator", password_hash=fixture_password_hash(),
+                       role="OPERATOR", is_active=True))
+
+    code = "DEMO-S6"
+    assert upload(client, "clients", xlsx(CLIENT_HEADER, (code, "0012345678", "Тест"))).status_code == 200
+
+    def publish_snapshot(day, remaining, period="2026-Q1"):
+        snapshot = upload(client, "snapshots", xlsx(SNAPSHOT_HEADER, (code, 20, remaining)),
+                          day=day, period=period)
+        assert snapshot.status_code == 200, snapshot.text
+        snapshot_id = snapshot.json()["changes"][0]["snapshot_id"]
+        return client.post("/api/call-lists", json={"period": period, "snapshot_ids": [snapshot_id]})
+
+    first = publish_snapshot("2026-04-20", 4)
+    assert first.status_code == 201
+    list_id = first.json()["id"]
+    client_id = client.get(f"/api/call-lists/{list_id}").json()["members"][0]["client_id"]
+    sign_in(client, "operator")
+    client_path = f"/api/clients/{client_id}"
+    assert client.post(f"{client_path}/take?call_list_id={list_id}", json={}).status_code == 200
+    assert client.post(f"{client_path}/calls?call_list_id={list_id}", json={
+        "promised_date": "2026-04-25", "called_at": "2026-04-22T12:00:00",
+    }).status_code == 201
+    sign_in(client, "admin")
+
+    for day in ("2026-04-22", "2026-04-24"):
+        rejected = publish_snapshot(day, 4)
+        assert rejected.status_code == 422
+        assert "после звонка и не раньше обещанного срока" in rejected.json()["detail"]
+        assert client.get("/api/call-lists/current").json()["list"]["id"] == list_id
+
+    assert publish_snapshot("2026-04-25", 4).status_code == 201
+    cleared = publish_snapshot("2026-05-01", 0)
+    assert cleared.status_code == 422
+    assert "не подходит для обзвона" in cleared.json()["detail"]
+    assert publish_snapshot("2026-07-20", 2, "2026-Q2").status_code == 201
+    assert len(client.get(f"{client_path}/calls").json()["calls"]) == 1
