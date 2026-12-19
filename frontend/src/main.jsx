@@ -308,7 +308,7 @@ function App() {
   };
 
   const title = page === 'client' ? client?.name || 'Карточка клиента' : menus.find(([id]) => id === page)?.[1];
-  const subtitle = page === 'client' && client ? 'Код КЦР ' + client.id + ' · ИНН ' + client.inn :
+  const subtitle = page === 'client' && client ? (client.inn ? 'Код КЦР ' + client.id + ' · ИНН ' + client.inn : 'Идентификатор ' + client.id) :
     subtitles[page];
 
   return <div className="app">
