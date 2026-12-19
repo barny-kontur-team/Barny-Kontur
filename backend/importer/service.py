@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from models import Client, DocumentSnapshot, ImportBatch, ImportReport
 from reporting_periods import period_forms
-from .validation import ImportRow, client_values, flag_duplicates, snapshot_values
+from .validation import ANON_PREFIX, ImportRow, client_values, flag_duplicates, snapshot_values
 
 CLIENT_LABELS = {
     "inn": "ИНН",
@@ -64,13 +64,18 @@ def plan_import(db: Session, rows: list[ImportRow], *, lock: bool,
         query = query.with_for_update()
     clients = {client.kcr_code: client for client in db.scalars(query)}
 
+    for row in rows:
+        existing = clients.get(row.code)
+        if existing and existing.kcr_code.startswith(ANON_PREFIX) and row.anonymous != (existing.inn == ""):
+            row.errors.append("Код уже используется в другом формате. Проверьте столбец идентификатора.")
     if period is None:
         plan_clients(plan, clients)
     else:
         plan_snapshots(db, plan, clients, period, snapshot_date)
 
     if duplicate:
-        plan.message = "В файле повторяется код КЦР. Исправьте дубли и загрузите файл повторно."
+        key = "идентификатор" if rows[0].anonymous else "код КЦР"
+        plan.message = f"В файле повторяется {key}. Исправьте дубли и загрузите файл повторно."
         plan.conflict = False
     if plan.message:
         plan.pending.clear()
@@ -128,7 +133,7 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
         baseline = next((item for item in saved if item.reporting_period in periods), None)
         repeated = any(item.reporting_period in periods and item.snapshot_date == snapshot_date
                        for item in saved)
-        total, missing = snapshot_values(row, known=client is not None,
+        total, missing = snapshot_values(row, known=client is not None or row.anonymous,
                                         has_total=(baseline is not None
                                                    and baseline.snapshot_date < snapshot_date
                                                    and baseline.total_documents is not None))
@@ -144,6 +149,8 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
         if row.errors:
             continue
 
+        if client is None:
+            client = Client(kcr_code=row.code, inn="", organization_name=f"Клиент {row.code}")
         change = {
             "row": row.number,
             "kcr_code": row.code,
@@ -157,6 +164,8 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
             client_id=client.id, reporting_period=period, snapshot_date=snapshot_date,
             total_documents=total, missing_documents=missing,
         )
+        if client.id is None:
+            snapshot.client = client
         plan.pending.append(PendingRow(change, snapshot, snapshot_client=client))
 
     if plan.conflict:

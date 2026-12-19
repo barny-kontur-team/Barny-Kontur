@@ -7,6 +7,12 @@ from io import BytesIO
 from openpyxl import load_workbook
 
 CODE = "Код КЦР"
+ANON_PREFIX = "ID:"
+ANON_HEADERS = {
+    "идентификатор", "обезличенный идентификатор", "id клиента",
+    "уникальный идентификатор", "уникальный обезличенный идентификатор",
+    "идентификатор клиента", "обезличенный id",
+}
 TOTAL = "Документов всего"
 MISSING = "Не передано документов"
 CLIENT_REQUIRED = (CODE, "ИНН", "Название организации")
@@ -32,6 +38,7 @@ class ImportRow:
     code: str
     cells: dict
     errors: list[str] = field(default_factory=list)
+    anonymous: bool = False
 
     def error_detail(self) -> dict:
         return {"row": self.number, "kcr_code": self.code or None, "reason": "; ".join(self.errors)}
@@ -60,7 +67,15 @@ def read_workbook(content: bytes, kind: str, sheet_name: str | None = None) -> l
         names = (*CLIENT_REQUIRED, *CLIENT_TEXT_FIELDS, "Дата подключения", "Не включать в работу",
                  TOTAL, MISSING)
         fields = {name.casefold(): name for name in names} | aliases
-        header = [fields.get(value.casefold(), "") for value in header]
+        normalized = [" ".join(value.casefold().split()) for value in header]
+        anonymous = kind == "snapshots" and any(name in ANON_HEADERS for name in normalized)
+        if anonymous:
+            if CODE.casefold() in normalized or sum(name in ANON_HEADERS for name in normalized) != 1:
+                raise ImportValidationError("Оставьте один столбец идентификатора или «Код КЦР».", row=1)
+            if any(fields.get(name) in CLIENT_TEXT_FIELDS for name in normalized):
+                raise ImportValidationError("Уберите реквизиты из обезличенного среза.", row=1)
+            fields.update(dict.fromkeys(ANON_HEADERS, CODE))
+        header = [fields.get(name, "") for name in normalized]
         indices = {name: index for index, name in enumerate(header) if name}
         if len(indices) != sum(bool(name) for name in header):
             raise ImportValidationError("В шапке повторяются столбцы шаблона.", row=1)
@@ -75,7 +90,15 @@ def read_workbook(content: bytes, kind: str, sheet_name: str | None = None) -> l
                 continue
             record = {name: cells[index] if index < len(cells) else None for name, index in indices.items()}
             row = ImportRow(number, cell_text(record[CODE]), record)
-            if not row.code:
+            if anonymous:
+                row.anonymous = True
+                if not row.code:
+                    row.errors.append("Пустой идентификатор")
+                elif len(row.code) > 64 - len(ANON_PREFIX):
+                    row.errors.append("Идентификатор должен содержать не более 61 символа")
+                else:
+                    row.code = ANON_PREFIX + row.code
+            elif not row.code:
                 row.errors.append("Пустой код КЦР")
             elif len(row.code) > 64:
                 row.errors.append("Код КЦР должен содержать не более 64 символов")
@@ -95,7 +118,7 @@ def flag_duplicates(rows: list[ImportRow]) -> bool:
     counts = Counter(row.code for row in rows if row.code)
     for row in rows:
         if counts[row.code] > 1:
-            row.errors.append("Повтор кода КЦР в одном файле")
+            row.errors.append("Повтор идентификатора" if row.anonymous else "Повтор кода КЦР в одном файле")
     return any(count > 1 for count in counts.values())
 
 
