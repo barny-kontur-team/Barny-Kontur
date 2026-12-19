@@ -76,3 +76,18 @@ def test_existing_real_prefix_is_protected(api):
     assert upload(client, "snapshots", snapshot()).status_code == 422
     with sessions() as db:
         assert db.scalar(select(DocumentSnapshot)) is None
+
+
+@pytest.mark.parametrize("with_list", [False, True])
+def test_anonymous_export_with_optional_list(api, with_list):
+    client, sessions = api
+    if with_list:
+        assert upload(client, "clients", xlsx((None,), ("A",), ("B",))).json()["created"] == 2
+    header = ("Уникальны обезличинный идентификатор", "код СЦ", "Наименование организации",
+              "документов всего", "Всего не отправлено документов")
+    file = xlsx(header, ("A", None, None, 20, 2))
+    assert upload(client, "snapshots", file).json()["created"] == 1
+    assert upload(client, "snapshots", xlsx(header, ("C", None, "Тест", 20, 2))).status_code == 422
+    with sessions() as db:
+        assert len(db.scalars(select(Client)).all()) == (2 if with_list else 1)
+        assert db.scalars(select(DocumentSnapshot)).one().client.kcr_code == "ID:A"

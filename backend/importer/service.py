@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from models import Client, DocumentSnapshot, ImportBatch, ImportReport
 from reporting_periods import period_forms
-from .validation import ANON_PREFIX, ImportRow, client_values, flag_duplicates, snapshot_values
+from .validation import ANON_PREFIX, ImportRow, anonymous_values, client_values, flag_duplicates, snapshot_values
 
 CLIENT_LABELS = {
     "inn": "ИНН",
@@ -150,7 +150,7 @@ def plan_snapshots(db: Session, plan: ImportPlan, clients: dict[str, Client],
             continue
 
         if client is None:
-            client = Client(kcr_code=row.code, inn="", organization_name=f"Клиент {row.code}")
+            client = Client(kcr_code=row.code, **anonymous_values(row.code))
         change = {
             "row": row.number,
             "kcr_code": row.code,
